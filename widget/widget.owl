@@ -1,0 +1,1321 @@
+widget "OmaGram Widget" {
+  // Мини-клиент Telegram: вход по номеру и коду, папки, чаты, чтение и
+  // отправка. Вся работа — в ~/.local/share/tgmini (Telethon): каждая
+  // команда это короткий процесс, который печатает JSON. Это не exteraGram
+  // и не web.telegram.org, поэтому прокси настраиваются здесь же.
+  meta { owl: 24; description: "Telegram client: folders, chats, channel feed, media, reactions, proxy and QR login"; version: "0.5"; license: "MIT"; category: "productivity" }
+  requires { pacman: ["python", "iputils", "iproute2"] }
+  size: 6x7
+  minSize: 4x2
+  padding: 0
+
+  // `str` follows Android's phone language on first launch and after a locale
+  // change; English is the fallback for languages without their own set.
+
+
+  state languageChoice = "system" persist
+  state view = "chats"
+  state lastStatus = null
+  state folder = 0
+  state chatId = 0
+  // Load a deep initial window in one request. Updating a reverse lazy list
+  // resets it to the newest message, so avoid a second automatic page swap.
+  state messageLimit = 120
+  state chatTitle = ""
+  state q = ""
+  state phone = ""
+  state code = ""
+  state pass = ""
+  state draft = ""
+  state replyId = 0
+  state replyPreview = ""
+  state sent = ""
+  state sentRecent = []
+  state loginResult = ""
+  state qrBrowserReply = ""
+  state logoutConfirm = false
+  state logoutReply = ""
+  state proxyTest = ""
+  state apiId = ""
+  state apiHash = ""
+  state apiReply = ""
+  state pollAction = ""
+  state pollNotice = ""
+  state pollNoticeUntil = 0
+  state reactionTargetId = 0
+  state reactionAction = ""
+  state picked = ""
+  state mediaAction = ""
+  state mediaOpenAction = ""
+  state mediaInfo = ""
+  state mediaInfoUntil = 0
+  state sendErr = ""
+  state proxyKind = "mtproxy"
+  state proxyHost = ""
+  state proxyPort = ""
+  state proxySecret = ""
+  state proxyUser = ""
+  state proxyPass = ""
+  state cacheOpen = false
+  state cacheTarget = "all"
+  state cacheReply = ""
+  state cacheNotice = ""
+  state ttlTarget = "text"
+  state ttlHours = null
+  state ttlMinutes = null
+  state ttlSeconds = null
+  state ttlSaved = null
+  state ttlSaveUntil = 0
+  state ttlReply = ""
+  state ttlNotice = ""
+  // Keep the most recent result per folder in memory while this app is open.
+  // Chat content stays out of persistent widget storage.
+  state chatCache = []
+  state folderCache = []
+  // Keep a few recent message histories visible while switching chats.
+  state messageCache = []
+
+  let uiLanguage = languageChoice == "system" ? (lang() == "ru" ? "ru" : "en") : languageChoice
+  
+  // `rows` is the exact tile height in home-grid blocks. Five blocks stay
+  // text-only; from six blocks, reserve one block for the header and show
+  // one additional post for every added block, up to nine.
+  let bigTile = (rows ?? 5) >= 6
+  let feedCount = bigTile ? min((rows ?? 6) - 1, 9) : max(2, 2 * ((rows ?? 2) - 1))
+
+  // status, folders, chats of the folder, messages of the open chat: each is
+  // one short-lived tg-mini process, JSON on stdout.
+  source liveStatus = cmd("~/.local/bin/tg-mini status") every 45s json timeout 30s
+  source now = clock every 1s
+  source qrState = file("~/.config/tgmini/qr-login.json") json
+  source qrBrowser = file("~/.config/tgmini/qr-browser.json") json
+  source list = cmd("~/.local/bin/tg-mini chats ${int(folder)} 2000") every 10s json timeout 180s
+  source msgs = cmd(view == "chat" && chatId != 0 ? "~/.local/bin/tg-mini messages ${int(chatId)} ${int(messageLimit)} active" : "~/.local/bin/tg-mini messages 0 1") every 10s json timeout 60s
+  source customRx = cmd("~/.local/bin/tg-mini custom-reactions") every 60s json timeout 30s
+  // Keep the text feed instant and warm media previews in the background. That
+  // way expanding from five to six rows can show pictures without waiting for
+  // the first thumbnail download; rows in the command also trigger a fast
+  // cached refresh as soon as the tile is resized.
+  source feedText = cmd("~/.local/bin/tg-mini feed 9 text") every 15s json timeout 45s
+  source feedMedia = cmd("~/.local/bin/tg-mini feed 9 media ${int(rows ?? 0)}") every 20s json timeout 45s
+  let feed = feedText != null && feedText.ok == true ? feedText : feedMedia
+
+  onTap: screen()
+
+  let st = liveStatus.error == "sync_busy" && lastStatus != null ? lastStatus : liveStatus
+  let auth = st != null && st.authorized == true
+  let offline = st != null && st.ok == false
+  let archiveInAll = st == null || st.archive_in_all != false
+  let archiveCommand = archiveInAll ? "off" : "on"
+  let loggingEnabled = st == null || st.logging_enabled != false
+  let loggingCommand = loggingEnabled ? "off" : "on"
+  let cacheTtl = ttlSaved ?? st.cache_ttl ?? { chats: 15, text: 2592000, folders: 30, media: 604800, permissions: 600 }
+  let blocked = st != null && st.blocked_until != null && st.blocked_until > (now ?? 0)
+  let blockedFor = blocked ? fmtDuration(st.blocked_until - now) : ""
+  // "Все" stays even while folders load or the call fails.
+  // The folder list comes in the same answer as the chats: one process, not two.
+  let knownFolders = list != null && list.ok != false ? (list.folders ?? []) : []
+  let folders = len(knownFolders) > 0 ? knownFolders : (len(folderCache) > 0 ? folderCache : [{ id: 0, title: (uiLanguage == "en" ? "All" : "всё"), emoji: null, unread: 0 }])
+  let allUnread = (first(folders) ?? {}).unread ?? 0
+  // Chats of the last answer, shown only if they belong to the folder picked.
+  let fresh = list != null && list.ok != false && list.folder == folder
+  let cached = first(chatCache.filter(c => c.folder == folder))
+  let haveChats = fresh || cached != null
+  let chats = fresh ? (list.chats ?? []) : (cached != null ? cached.chats : [])
+  let ql = lower(q ?? "")
+  let shown = ql == "" ? chats : chats.filter(c => contains(lower(c.title ?? ""), ql))
+  // A messages source may still hold the previous chat while the new query
+  // runs. Show that peer's saved history instead of blanking the conversation.
+  let messagesCurrent = msgs != null && msgs.peer_id == chatId
+  let savedMessages = first(messageCache.filter(c => c.peer_id == chatId))
+  let chatMessages = messagesCurrent && msgs.ok != false ? msgs : savedMessages
+  let hasChatMessages = chatMessages != null
+  let kind = hasChatMessages ? (chatMessages.chat ?? {}).kind : null
+  let canSend = hasChatMessages && chatMessages.ok != false && chatMessages.chat != null && chatMessages.chat.can_send != false
+  let historyRows = hasChatMessages ? (chatMessages.messages ?? []) : []
+  let newSent = sentRecent.filter(r => r.peer_id == chatId && len(historyRows.filter(m => m.id == r.message.id)) == 0).map(r => r.message)
+  let items = reverse(historyRows + reverse(newSent))
+
+  on liveStatus first {
+    if value.ok == true { lastStatus = value }
+  }
+  on liveStatus {
+    if value.ok == true { lastStatus = value }
+    if view == "qrLogin" && value.authorized == true {
+      loginResult = ""
+      view = "chats"
+    }
+  }
+
+  on list first {
+    if value != null && value.ok != false {
+      if len(value.folders ?? []) > 0 { folderCache = value.folders }
+      chatCache = chatCache.filter(c => c.folder != value.folder) + [{ folder: value.folder, chats: value.chats ?? [] }]
+    }
+  }
+  on list {
+    if value != null && value.ok != false {
+      if len(value.folders ?? []) > 0 { folderCache = value.folders }
+      chatCache = chatCache.filter(c => c.folder != value.folder) + [{ folder: value.folder, chats: value.chats ?? [] }]
+    }
+  }
+
+  on msgs {
+    if value != null && value.ok != false && value.peer_id != null && value.peer_id != 0 {
+      messageCache = ([value] + messageCache.filter(c => c.peer_id != value.peer_id)).take(5)
+      sentRecent = sentRecent.filter(r => r.peer_id != value.peer_id || len((value.messages ?? []).filter(m => m.id == r.message.id)) == 0)
+    }
+  }
+
+  // A send puts tg-mini's answer into `sent`: clear the field only when it
+  // really went out, and keep the text if it didn't.
+  on sent {
+    let r = value == "" ? null : parseJson(value)
+    if r != null {
+      if r.ok == true {
+        if r.peer_id != null && r.message.id != null {
+          sentRecent = ([r] + sentRecent.filter(s => s.peer_id != r.peer_id || s.message.id != r.message.id)).take(25)
+        }
+        draft = ""
+        sendErr = ""
+        replyId = 0
+        replyPreview = ""
+      } else {
+        sendErr = (uiLanguage == "en" ? "Could not send message" : "не отправлено")
+      }
+    }
+  }
+
+  on picked {
+    let path = first(split(trim(value), "\n"))
+    if path != null && path != "" {
+      sent = ""
+      if replyId != 0 {
+        sent = run("~/.local/bin/tg-mini replyfile ${int(chatId)} ${int(replyId)} ${sh(path)}")
+      } else {
+        sent = run("~/.local/bin/tg-mini sendfile ${int(chatId)} ${sh(path)}")
+      }
+    }
+  }
+
+  on apiReply {
+    let reply = value == "" ? null : parseJson(value)
+    if reply.ok == true {
+      if view == "apiKeys" { view = "settings" }
+      apiId = ""
+      apiHash = ""
+      refresh()
+    }
+  }
+
+  on qrState {
+    if view == "qrLogin" && value.phase == "authorized" {
+      loginResult = ""
+      view = "chats"
+      refresh()
+    } else if view == "qrLogin" && value.phase == "password" {
+      loginResult = ""
+      refresh()
+    }
+  }
+
+  on loginResult {
+    if value != "" {
+      let r = parseJson(value)
+      if view == "qrLogin" && r.authorized == true { view = "chats" }
+      refresh()
+    }
+  }
+
+  on reactionAction {
+    let r = value == "" ? null : parseJson(value)
+    if r != null && r.ok == true { refresh() }
+  }
+
+  on mediaAction {
+    let r = value == "" ? null : parseJson(value)
+    if r != null {
+      mediaInfo = r.ok == true ? (uiLanguage == "en" ? "Saved to ${r.path} (visible to other apps)" : "сохранено: ${r.path} (доступно другим приложениям)") : (uiLanguage == "en" ? "Could not download media" : "не удалось скачать медиа")
+      mediaInfoUntil = now + 5
+    }
+  }
+
+  on mediaOpenAction {
+    let r = value == "" ? null : parseJson(value)
+    if r != null {
+      if r.ok == true {
+        mediaInfo = uiLanguage == "en" ? "Choose an Android app to open the file" : "выбери приложение Android для файла"
+        mediaInfoUntil = now + 5
+        run("omalauncher share ${sh(r.path)}")
+      } else {
+        mediaInfo = uiLanguage == "en" ? "Could not download media" : "не удалось скачать медиа"
+        mediaInfoUntil = now + 5
+      }
+    }
+  }
+
+  on cacheReply {
+    let r = value == "" ? null : parseJson(value)
+    if r != null {
+      cacheNotice = r.ok == true ? (uiLanguage == "en" ? "Cache cleared: ${r.cleared}" : "кэш очищен: ${r.cleared}") : (uiLanguage == "en" ? "Could not clear cache" : "не удалось очистить кэш")
+    }
+  }
+
+  on ttlReply {
+    let r = value == "" ? null : parseJson(value)
+    if r != null && r.ok == true {
+      ttlSaveUntil = 0
+      ttlSaved = r.cache_ttl
+      ttlNotice = (uiLanguage == "en" ? "Cache lifetime saved" : "срок кеша сохранён")
+      if view == "cacheTtl" { view = "settings"; cacheOpen = false }
+    } else if value != "" {
+      ttlSaveUntil = 0
+      ttlNotice = r.error == "invalid_timer"
+        ? (uiLanguage == "en" ? "Enter digits. Minutes and seconds must be 0–59." : "Введи цифры. Минуты и секунды должны быть от 0 до 59.")
+        : (uiLanguage == "en" ? "Could not save cache lifetime: " : "Не удалось сохранить срок кеша: ") + (r.error ?? "")
+    }
+  }
+
+  on pollAction {
+    let r = value == "" ? null : parseJson(value)
+    if r != null {
+      pollNotice = r.ok == true
+        ? (uiLanguage == "en" ? "Vote recorded" : "голос учтён")
+        : (uiLanguage == "en" ? "Could not vote: ${r.error ?? "unknown error"}" : "не удалось проголосовать: ${r.error ?? "неизвестная ошибка"}")
+      pollNoticeUntil = now + 5
+    }
+  }
+
+  on chatId {
+    pollNotice = ""
+    pollNoticeUntil = 0
+    mediaInfo = ""
+    mediaInfoUntil = 0
+  }
+
+  at pollNoticeUntil {
+    if pollNoticeUntil != 0 && now >= pollNoticeUntil {
+      pollNotice = ""
+      pollNoticeUntil = 0
+    }
+  }
+
+  at mediaInfoUntil {
+    if mediaInfoUntil != 0 && now >= mediaInfoUntil {
+      mediaInfo = ""
+      mediaInfoUntil = 0
+    }
+  }
+
+  // Home tile: same status, unread count and recent chats as the old launcher tile.
+  Box {
+    fill: true
+    background: surface
+    padding: [11, 9]
+    Column {
+      gap: 7
+      Row {
+        align: center
+        gap: 9
+        Box {
+          width: 38
+          height: 38
+          radius: 19
+          background: accent
+          Canvas {
+            width: 38
+            height: 38
+            path([[7, 17], [31, 7], [24, 31], [17, 23], [13, 28], [13, 20]], closed: true, fill: background)
+            path([[13, 20], [31, 7], [17, 23]], stroke: accent, width: 1.5)
+          }
+        }
+        Column {
+          gap: 1
+          weight: 1
+          Text { text: "OmaGram Widget"; style: body; maxLines: 1 }
+          Text {
+            text: st == null ? (uiLanguage == "en" ? "Loading…" : "загрузка…") : offline ? (uiLanguage == "en" ? "Offline" : "нет связи") : !auth ? (uiLanguage == "en" ? "Sign in required" : "нужен вход") : st.proxy_unreadable == true ? (uiLanguage == "en" ? "Proxy lost" : "прокси потерян") : st.proxy != null ? (uiLanguage == "en" ? "Proxy" : "прокси") : (uiLanguage == "en" ? "Direct" : "напрямую")
+            style: small
+            color: !auth && st != null && !offline ? accent : muted
+            maxLines: 1
+          }
+        }
+        if allUnread > 0 {
+          Text {
+            text: allUnread > 99 ? "99+" : str(allUnread)
+            style: small
+            color: background
+            background: accent
+            padding: [6, 1]
+            radius: 9
+          }
+        }
+      }
+      Box { height: 1; background: border }
+      if st == null {
+        Text { text: (uiLanguage == "en" ? "Loading chats…" : "загружаю чаты…"); style: small; color: muted }
+      } else if offline {
+        Text { text: (uiLanguage == "en" ? "Offline" : "нет связи"); style: small; color: muted; maxLines: 1 }
+      } else if !auth {
+        Text { text: (uiLanguage == "en" ? "Sign in required" : "нужен вход"); style: small; color: muted; maxLines: 1 }
+      } else if feed == null {
+        Text { text: (uiLanguage == "en" ? "Loading channels…" : "загружаю каналы…"); style: small; color: muted }
+      } else if len(feed.items ?? []) == 0 {
+        Text { text: (uiLanguage == "en" ? "No channel posts yet" : "постов в каналах пока нет"); style: small; color: muted }
+      } else {
+        Column {
+          gap: bigTile ? 4 : 0
+          for c in take(feed.items, feedCount) key c.id {
+            let preview = first((feedMedia.items ?? []).filter(m => m.id == c.id && m.lastMessageId == c.lastMessageId && m.date == c.date))
+            let previewPath = c.media_path ?? preview.media_path
+            Box {
+              // Fix the slot itself, so a long excerpt can't push later posts
+              // down and every post keeps the same vertical spacing.
+              height: bigTile ? 64 : 34
+              fill: width
+              clip: bigTile
+              Row {
+                fill: true
+                align: bigTile ? "start" : "center"
+                gap: 8
+                if bigTile && previewPath != null {
+                  Box {
+                    width: 70
+                    height: 44
+                    radius: 5 * corners
+                    clip: true
+                    background: surface
+                    Image { src: previewPath; width: 70; height: 44; fit: cover; label: c.lastMediaType ?? c.title }
+                  }
+                }
+                Column {
+                  gap: 1
+                  weight: 1
+                  Row {
+                    gap: 6
+                    Text { text: c.title ?? ""; style: small; weight: 1; maxLines: 1; font: sans }
+                    Text { text: fmtTime(c.date, "HH:mm"); style: small; color: muted }
+                  }
+                  Text {
+                    text: (c.last != "" ? c.last : (c.lastMediaType != null ? (c.lastMediaType == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (c.lastMediaType == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (c.lastMediaType == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (c.lastMediaType == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (c.lastMediaType == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (c.lastMediaType == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (c.lastMediaType == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (c.lastMediaType == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (c.lastMediaType == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (c.lastMediaType == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (c.lastMediaType == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (c.lastMediaType == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : c.lastMediaType)))))))))))) : (c.lastMedia ?? (uiLanguage == "en" ? "Post" : "пост")))) + (bigTile && previewPath != null && (c.lastMediaType == "видео" || c.lastMediaType == "кружок") ? "  " + (uiLanguage == "en" ? "▶ video" : "▶ видео") : "")
+                    style: small
+                    color: muted
+                    minLines: bigTile ? 2 : 1
+                    maxLines: bigTile ? 2 : 1
+                    font: sans
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      Spacer { weight: 1 }
+      Row {
+        align: center
+        gap: 6
+        Text { text: (uiLanguage == "en" ? "Open" : "открыть"); style: small; color: accent; weight: 1 }
+        Text { text: "→"; style: small; color: accent }
+      }
+    }
+  }
+
+  screen {
+    title: "OmaGram Widget"
+  Column {
+    if view == "cacheTtl" {
+      Column {
+        scroll: true
+        gap: 10
+        padding: [16, 12]
+        let currentTtl = ttlTarget == "chats" ? cacheTtl.chats : ttlTarget == "text" ? cacheTtl.text : ttlTarget == "folders" ? cacheTtl.folders : ttlTarget == "media" ? cacheTtl.media : cacheTtl.permissions
+        let hours = str(floor(currentTtl / 3600))
+        let minutes = str(floor(currentTtl / 60) % 60)
+        let seconds = str(currentTtl % 60)
+        Text { text: (uiLanguage == "en" ? "Cache lifetime" : "срок кеша"); style: title }
+        let saving = ttlSaveUntil > (now ?? 0)
+        Row {
+          gap: 8
+          Button {
+            text: saving ? (uiLanguage == "en" ? "Saving…" : "сохраняю…") : (uiLanguage == "en" ? "Save" : "сохранить")
+            onTap: {
+              if !saving {
+                ttlNotice = ""
+                ttlReply = ""
+                ttlSaveUntil = (now ?? 0) + 10
+                ttlReply = run("~/.local/bin/tg-mini cache ttl ${sh(ttlTarget)} ${sh(ttlHours ?? hours)} ${sh(ttlMinutes ?? minutes)} ${sh(ttlSeconds ?? seconds)}")
+              }
+            }
+          }
+          Button { text: (uiLanguage == "en" ? "Cancel" : "отмена"); onTap: { view = "settings"; cacheOpen = false } }
+        }
+        if ttlNotice != "" { Text { text: ttlNotice; style: small; color: accent } }
+        else if ttlSaveUntil != 0 && !saving {
+          Text { text: (uiLanguage == "en" ? "No response. Try saving again." : "Нет ответа. Попробуй сохранить ещё раз."); style: small; color: red }
+        }
+        Text { text: (uiLanguage == "en" ? "Hours" : "часы"); style: small }
+        Input { text: hours; onChange: ttlHours = value }
+        Text { text: (uiLanguage == "en" ? "Minutes" : "минуты"); style: small }
+        Input { text: minutes; onChange: ttlMinutes = value }
+        Text { text: (uiLanguage == "en" ? "Seconds" : "секунды"); style: small }
+        Input { text: seconds; onChange: ttlSeconds = value }
+      }
+    } else if view == "qrLogin" {
+      Column {
+        scroll: true
+        gap: 10
+        padding: [16, 12]
+        let browserReply = qrBrowserReply == "" ? null : parseJson(qrBrowserReply)
+        let browserAddress = browserReply.ok == true ? browserReply : qrBrowser
+        Text { text: (uiLanguage == "en" ? "Sign in by QR" : "вход по QR"); style: title }
+        let qrReply = loginResult == "" ? null : parseJson(loginResult)
+        if qrState.error == "api_keys_missing" || st.api_missing == true {
+          Text { text: (uiLanguage == "en" ? "Your own Telegram API keys are needed before signing in." : "Для входа нужны ваши API-ключи Telegram."); style: small; color: accent }
+          Button {
+            text: (uiLanguage == "en" ? "Enter API keys" : "ввести API-ключи")
+            onTap: { run("~/.local/bin/tg-mini qr cancel"); apiId = ""; apiHash = ""; apiReply = ""; view = "apiKeys" }
+          }
+        } else if qrState.phase == "password" {
+          Text { text: (uiLanguage == "en" ? "QR accepted. Enter your two-step verification password." : "QR принят. Введите пароль двухэтапной проверки."); style: small; color: accent }
+          Input {
+            placeholder: (uiLanguage == "en" ? "Password" : "пароль")
+            password: true
+            onChange: pass = value
+            onSubmit: { if value != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(value)}") } }
+          }
+          if qrReply.notice != null {
+            Text { text: qrReply.notice; color: red }
+          }
+          if qrReply.error != null {
+            Text { text: (uiLanguage == "en" ? "Sign-in error: " : "Ошибка входа: ") + qrReply.error; color: red }
+          }
+          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if pass != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(pass)}") } } }
+        } else if browserAddress.endpoint != null && (now == null || browserAddress.expires > now) {
+          Text { text: browserAddress.endpoint; font: sans; color: accent; onTap: copy(browserAddress.endpoint) }
+        } else {
+          Button {
+            text: (uiLanguage == "en" ? "Show QR in browser" : "показать QR в браузере")
+            onTap: {
+              qrBrowserReply = ""
+              qrBrowserReply = run("~/.local/bin/tg-mini qr browser")
+            }
+          }
+          if browserReply.ok == false {
+            Text {
+              text: browserReply.error == "local_network_unavailable" ? (uiLanguage == "en" ? "Connect to Wi-Fi or enable the phone hotspot." : "Подключись к Wi-Fi или включи точку доступа.") : (uiLanguage == "en" ? "Could not start the QR page." : "Не удалось запустить страницу QR.")
+              color: red
+            }
+          }
+        }
+        Button {
+          text: (uiLanguage == "en" ? "Back" : "назад")
+          onTap: { view = "chats"; run("~/.local/bin/tg-mini qr cancel") }
+        }
+      }
+    } else if view == "apiKeys" {
+      Column {
+        scroll: true
+        padding: [16, 12]
+        let apiResult = apiReply == "" ? null : parseJson(apiReply)
+        gap: 8
+        Text { text: (uiLanguage == "en" ? "API keys" : "API-ключи"); style: title }
+        Text {
+          text: (uiLanguage == "en" ? "OmaGram ships without API keys. Create your own app at my.telegram.org → API development tools and enter its api_id and api_hash. They stay on this phone." : "OmaGram идёт без API-ключей. Создайте своё приложение на my.telegram.org → API development tools и введите его api_id и api_hash. Они остаются на этом телефоне.")
+          style: small
+          color: muted
+        }
+        Text {
+          text: "my.telegram.org/apps"
+          style: small
+          color: accent
+          onTap: run("xdg-open https://my.telegram.org/apps")
+        }
+        Input { placeholder: "api_id"; onChange: apiId = value }
+        Input { placeholder: "api_hash"; password: true; onChange: apiHash = value }
+        if apiResult.ok == false {
+          Text {
+            text: apiResult.error == "invalid_api_id" ? (uiLanguage == "en" ? "Enter a valid numeric api_id." : "Введите корректный числовой api_id.") : apiResult.error == "invalid_api_hash" ? (uiLanguage == "en" ? "api_hash must contain 32 hexadecimal characters." : "api_hash должен содержать 32 шестнадцатеричных символа.") : (uiLanguage == "en" ? "Could not save API keys." : "Не удалось сохранить API-ключи.")
+            color: red
+          }
+        }
+        Row {
+          gap: 8
+          Button {
+            text: (uiLanguage == "en" ? "Save" : "сохранить")
+            onTap: {
+              apiReply = ""
+              apiReply = run("~/.local/bin/tg-mini apikeys ${sh(trim(apiId))} ${sh(trim(apiHash))}")
+            }
+          }
+          Button {
+            text: (uiLanguage == "en" ? "Cancel" : "отмена")
+            onTap: { view = "settings"; apiId = ""; apiHash = "" }
+          }
+        }
+      }
+    } else if view == "settings" {
+      // ------------------------------------------------------------ настройки
+      Column {
+        scroll: true
+        gap: 10
+        padding: [16, 12]
+        Row {
+          align: center
+          gap: 10
+          Text { text: "←"; color: accent; onTap: { view = "chats"; refresh() } }
+          Text { text: (uiLanguage == "en" ? "Settings" : "настройки"); style: title }
+        }
+        Button {
+          text: (uiLanguage == "en" ? "API keys" : "API-ключи")
+          onTap: { apiId = ""; apiHash = ""; apiReply = ""; view = "apiKeys" }
+        }
+        let apiResult = apiReply == "" ? null : parseJson(apiReply)
+        let usingDefaultApi = apiResult.ok == true ? apiResult.api_missing : st.api_missing
+        if usingDefaultApi != null {
+          Text {
+            text: usingDefaultApi ? (uiLanguage == "en" ? "API keys not set. Get your own at my.telegram.org and enter them here." : "API-ключи не заданы. Получите свои на my.telegram.org и введите здесь.") : (uiLanguage == "en" ? "Using your API keys" : "Используются свои API-ключи")
+            style: small
+            color: usingDefaultApi ? accent : muted
+            onTap: { if usingDefaultApi { view = "apiKeys"; apiId = ""; apiHash = ""; apiReply = "" } }
+          }
+        }
+        if apiResult.ok == true {
+          Text { text: (uiLanguage == "en" ? "API keys saved" : "API-ключи сохранены"); style: small; color: accent }
+        }
+        Box { height: 1; background: border }
+        Text { text: (uiLanguage == "en" ? "Interface language" : "Язык интерфейса"); style: small; color: muted }
+        Row {
+          gap: 6
+          Button {
+            text: languageChoice == "system" ? "✓ " + (uiLanguage == "en" ? "System" : "Система") : (uiLanguage == "en" ? "System" : "Система")
+            onTap: languageChoice = "system"
+          }
+          Button {
+            text: languageChoice == "ru" ? "✓ Русский" : "Русский"
+            onTap: languageChoice = "ru"
+          }
+          Button {
+            text: languageChoice == "en" ? "✓ English" : "English"
+            onTap: languageChoice = "en"
+          }
+        }
+        Text {
+          text: archiveInAll ? (uiLanguage == "en" ? "Show Archive in All: on" : "Архив в «Все»: включён") : (uiLanguage == "en" ? "Show Archive in All: off" : "Архив в «Все»: выключен")
+          style: small
+          color: accent
+          onTap: {
+            chatCache = []
+            run("~/.local/bin/tg-mini archive ${sh(archiveCommand)}")
+            refresh()
+          }
+        }
+        Text {
+          text: loggingEnabled ? (uiLanguage == "en" ? "Error log: on" : "журнал ошибок: включён") : (uiLanguage == "en" ? "Error log: off" : "журнал ошибок: выключен")
+          style: small
+          color: accent
+          onTap: run("~/.local/bin/tg-mini logging ${sh(loggingCommand)}")
+        }
+        Text { text: (uiLanguage == "en" ? "Error log: ~/.config/tgmini/logs/tg-mini.log" : "журнал: ~/.config/tgmini/logs/tg-mini.log"); style: small; color: muted }
+        Text { text: (uiLanguage == "en" ? "Data on this phone" : "данные на телефоне"); style: title }
+        Text {
+          text: (uiLanguage == "en" ? "Session, chat cache and proxy secret are encrypted; the key lies next to them, so this protects from casual viewing, not from someone with access to your Linux. Photo and video previews in the cache are not encrypted: \"Clear cache\" removes them. Saved files go to /sdcard/Download, where other Android apps can read them. The log holds no phone numbers or message text." : "Сессия, кэш чатов и секрет прокси зашифрованы; ключ лежит рядом, так что это защита от случайного просмотра, а не от того, кто получил доступ к вашему Linux. Превью фото и видео в кэше не зашифрованы: «очистка кэша» их удаляет. Сохранённые файлы попадают в /sdcard/Download, где их могут читать другие приложения Android. В журнале нет номеров телефонов и текста сообщений.")
+          style: small
+          color: muted
+        }
+        if ttlNotice != "" && ttlSaved != null { Text { text: ttlNotice; style: small; color: accent } }
+        Text { text: (uiLanguage == "en" ? "Cache" : "кэш"); style: title; onTap: { cacheTarget = "all"; cacheNotice = ""; cacheOpen = true } }
+        if cacheNotice != "" { Text { text: cacheNotice; style: small; color: accent } }
+        Popup {
+          visible: cacheOpen
+          onDismiss: cacheOpen = false
+          Column {
+            gap: 8
+            padding: 14
+            Text { text: (uiLanguage == "en" ? "Clear cache" : "очистка кэша"); style: title }
+            if ttlNotice != "" { Text { text: ttlNotice; style: small; color: accent } }
+            Text { text: (uiLanguage == "en" ? "Choose what to clear; tap a retention period to change it." : "выбери тип; срок хранения меняется нажатием на TTL"); style: small; color: muted }
+            Row {
+              gap: 6
+              Button { text: cacheTarget == "all" ? "✓ " + (uiLanguage == "en" ? "All" : "всё") : (uiLanguage == "en" ? "All" : "всё"); onTap: cacheTarget = "all" }
+              Button { text: cacheTarget == "chats" ? "✓ " + (uiLanguage == "en" ? "Chats" : "чаты") : (uiLanguage == "en" ? "Chats" : "чаты"); onTap: cacheTarget = "chats" }
+              Button { text: cacheTarget == "folders" ? "✓ " + (uiLanguage == "en" ? "Folders" : "папки") : (uiLanguage == "en" ? "Folders" : "папки"); onTap: cacheTarget = "folders" }
+            }
+            Row {
+              gap: 6
+              Button { text: cacheTarget == "media" ? "✓ " + (uiLanguage == "en" ? "Media" : "медиа") : (uiLanguage == "en" ? "Media" : "медиа"); onTap: cacheTarget = "media" }
+              Button { text: cacheTarget == "permissions" ? "✓ " + (uiLanguage == "en" ? "Permissions" : "права") : (uiLanguage == "en" ? "Permissions" : "права"); onTap: cacheTarget = "permissions" }
+            }
+            Text { text: (uiLanguage == "en" ? "Chat list: ${fmtDuration(cacheTtl.chats)}" : "список чатов: ${fmtDuration(cacheTtl.chats)}"); style: small; onTap: { ttlTarget = "chats"; ttlHours = null; ttlMinutes = null; ttlSeconds = null; ttlReply = ""; ttlNotice = ""; ttlSaveUntil = 0; cacheOpen = false; view = "cacheTtl" } }
+            Text { text: (uiLanguage == "en" ? "Message text: ${fmtDuration(cacheTtl.text)}" : "текст сообщений: ${fmtDuration(cacheTtl.text)}"); style: small; onTap: { ttlTarget = "text"; ttlHours = null; ttlMinutes = null; ttlSeconds = null; ttlReply = ""; ttlNotice = ""; ttlSaveUntil = 0; cacheOpen = false; view = "cacheTtl" } }
+            Text { text: (uiLanguage == "en" ? "Folders: ${fmtDuration(cacheTtl.folders)}" : "папки: ${fmtDuration(cacheTtl.folders)}"); style: small; onTap: { ttlTarget = "folders"; ttlHours = null; ttlMinutes = null; ttlSeconds = null; ttlReply = ""; ttlNotice = ""; ttlSaveUntil = 0; cacheOpen = false; view = "cacheTtl" } }
+            Text { text: (uiLanguage == "en" ? "Media: ${fmtDuration(cacheTtl.media)}" : "медиа: ${fmtDuration(cacheTtl.media)}"); style: small; onTap: { ttlTarget = "media"; ttlHours = null; ttlMinutes = null; ttlSeconds = null; ttlReply = ""; ttlNotice = ""; ttlSaveUntil = 0; cacheOpen = false; view = "cacheTtl" } }
+            Text { text: (uiLanguage == "en" ? "Permissions: ${fmtDuration(cacheTtl.permissions)}" : "права: ${fmtDuration(cacheTtl.permissions)}"); style: small; onTap: { ttlTarget = "permissions"; ttlHours = null; ttlMinutes = null; ttlSeconds = null; ttlReply = ""; ttlNotice = ""; ttlSaveUntil = 0; cacheOpen = false; view = "cacheTtl" } }
+            Row {
+              gap: 8
+              Button {
+                text: (uiLanguage == "en" ? "Clear selected" : "очистить выбранное")
+                color: red
+                onTap: {
+                  chatCache = []
+                  cacheReply = ""
+                  cacheReply = run("~/.local/bin/tg-mini cache clear ${sh(cacheTarget)}")
+                  cacheOpen = false
+                }
+              }
+              Button { text: (uiLanguage == "en" ? "Close" : "закрыть"); onTap: cacheOpen = false }
+            }
+          }
+        }
+        Text { text: (uiLanguage == "en" ? "Proxy" : "прокси"); style: title }
+        Text { text: (uiLanguage == "en" ? "MTProxy or SOCKS5, if Telegram will not connect directly." : "MTProxy или SOCKS5, если Telegram не открывается напрямую."); style: muted }
+        Row {
+          gap: 6
+          Button { text: "MTProxy"; onTap: proxyKind = "mtproxy" }
+          Button { text: "SOCKS5"; onTap: proxyKind = "socks5" }
+          Button { text: (uiLanguage == "en" ? "Off" : "выкл"); color: red; onTap: { run("~/.local/bin/tg-mini proxy off"); proxyHost = ""; proxyPort = ""; proxySecret = "" } }
+        }
+        Text { text: proxyKind == "mtproxy" ? "MTProxy" : "SOCKS5"; style: small; color: accent }
+        Input { placeholder: (uiLanguage == "en" ? "Host" : "хост"); onChange: proxyHost = value }
+        Input { placeholder: (uiLanguage == "en" ? "Port" : "порт"); onChange: proxyPort = value }
+        if proxyKind == "mtproxy" {
+          Input { placeholder: (uiLanguage == "en" ? "Secret" : "secret"); onChange: proxySecret = value }
+        } else {
+          Input { placeholder: (uiLanguage == "en" ? "Username (optional)" : "логин (если нужен)"); onChange: proxyUser = value }
+          Input { placeholder: (uiLanguage == "en" ? "Password (optional)" : "пароль (если нужен)"); password: true; onChange: proxyPass = value }
+        }
+        Button {
+          text: (uiLanguage == "en" ? "Save" : "сохранить")
+          onTap: {
+            if proxyHost != "" && proxyPort != "" {
+              run("~/.local/bin/tg-mini proxy ${sh(proxyKind)} ${sh(proxyHost)} ${int(proxyPort)} ${sh(proxyKind == "mtproxy" ? proxySecret : proxyUser)} ${sh(proxyPass)}")
+            }
+          }
+        }
+        if st != null && st.proxy_unreadable == true {
+          Text {
+            text: (uiLanguage == "en" ? "The saved proxy cannot be read (its key is gone), so the connection is direct. Enter the proxy again and save." : "Сохранённый прокси не читается (потерян ключ), поэтому подключение идёт напрямую. Введите прокси заново и сохраните.")
+            style: small
+            color: red
+          }
+        }
+        Text {
+          text: st == null ? (uiLanguage == "en" ? "Reading connection settings…" : "читаю настройки подключения…") : st.proxy == null ? (uiLanguage == "en" ? "Current connection: direct" : "сейчас: напрямую") : (uiLanguage == "en" ? "Current connection: ${st.proxy.type} ${st.proxy.host}:${st.proxy.port}" : "сейчас: ${st.proxy.type} ${st.proxy.host}:${st.proxy.port}")
+          style: small
+          color: muted
+        }
+        Button {
+          text: (uiLanguage == "en" ? "Test proxy" : "проверить прокси")
+          onTap: {
+            proxyTest = ""
+            proxyTest = run("~/.local/bin/tg-mini proxy test")
+          }
+        }
+        let proxyReply = proxyTest == "" ? null : parseJson(proxyTest)
+        if proxyReply != null {
+          if proxyReply.icmp != null {
+            let icmp = proxyReply.icmp
+            Text {
+              text: icmp.ms != null ? (uiLanguage == "en" ? "Proxy host ping: ${icmp.ms} ms (${icmp.received}/${icmp.sent})" : "Пинг до прокси: ${icmp.ms} мс (${icmp.received}/${icmp.sent})") : (uiLanguage == "en" ? "Proxy host ping: " : "Пинг до прокси: ") + icmp.error
+              color: muted
+            }
+          }
+          if proxyReply.tcp != null {
+            let tcp = proxyReply.tcp
+            Text {
+              text: tcp.error == null ? (uiLanguage == "en" ? "Proxy TCP: ${tcp.ms} ms" : "TCP до прокси: ${tcp.ms} мс") + (tcp.local == true ? (uiLanguage == "en" ? " (on this phone)" : " (на этом телефоне)") : "") : (uiLanguage == "en" ? "Proxy TCP error: " : "Ошибка TCP до прокси: ") + tcp.error
+              color: muted
+            }
+          }
+          if proxyReply.connected == true {
+            Text { text: (uiLanguage == "en" ? "Telegram connection: ${proxyReply.ms} ms" : "Подключение к Telegram: ${proxyReply.ms} мс"); color: accent }
+          }
+          if proxyReply.telegram_ms != null {
+            Text { text: (uiLanguage == "en" ? "Telegram ping through proxy: ${proxyReply.telegram_ms} ms" : "Пинг до Telegram через прокси: ${proxyReply.telegram_ms} мс"); color: accent }
+          }
+          if proxyReply.chats_ok == true {
+            Text { text: (uiLanguage == "en" ? "Telegram chats read: ${proxyReply.chats_ms} ms" : "Чаты Telegram прочитаны: ${proxyReply.chats_ms} мс"); color: accent }
+          } else if proxyReply.chats_ok == false {
+            Text { text: (uiLanguage == "en" ? "Telegram did not return chats" : "Telegram не отдал список чатов"); color: red }
+          }
+          if proxyReply.error != null {
+            Text { text: (uiLanguage == "en" ? "Test error: " : "Ошибка проверки: ") + proxyReply.error; color: red }
+          }
+        }
+        Box { height: 1; background: border }
+        if auth {
+          if logoutConfirm {
+            Text { text: (uiLanguage == "en" ? "Sign out? The session will be closed in Telegram and deleted on this phone." : "Выйти? Сессия будет закрыта в Telegram и удалена на этом телефоне."); style: small; color: red }
+            Row {
+              gap: 8
+              Button {
+                text: (uiLanguage == "en" ? "Sign out" : "выйти")
+                onTap: {
+                  logoutReply = run("~/.local/bin/tg-mini logout")
+                  logoutConfirm = false
+                  chatCache = []
+                  chatId = 0
+                  folder = 0
+                  view = "chats"
+                  refresh()
+                }
+              }
+              Button { text: (uiLanguage == "en" ? "Cancel" : "отмена"); onTap: logoutConfirm = false }
+            }
+          } else {
+            Text {
+              text: (uiLanguage == "en" ? "Sign out" : "выйти из аккаунта")
+              color: red
+              onTap: logoutConfirm = true
+            }
+          }
+        }
+        Spacer { height: 8 }
+      }
+    } else if st == null || st.error == "sync_busy" {
+      Text { text: (uiLanguage == "en" ? "Connecting…" : "подключаюсь…"); style: muted; padding: [16, 12] }
+    } else if offline {
+      // ------------------------------------------------------------ нет сети
+      Column {
+        gap: 10
+        padding: [16, 12]
+        Text { text: (uiLanguage == "en" ? "No connection to Telegram" : "нет связи с Telegram"); style: title }
+        Text { text: (uiLanguage == "en" ? "Check your internet connection or proxy." : "проверьте интернет или прокси"); style: muted }
+        Row {
+          gap: 8
+          Button { text: (uiLanguage == "en" ? "Retry" : "повторить"); onTap: refresh() }
+          Button { text: (uiLanguage == "en" ? "Proxy" : "прокси"); color: accent; onTap: view = "settings" }
+        }
+        Button {
+          text: (uiLanguage == "en" ? "Sign in by QR" : "войти по QR")
+          onTap: { loginResult = ""; qrBrowserReply = ""; view = "qrLogin" }
+        }
+        Spacer { height: 8 }
+      }
+    } else if !auth {
+      // ------------------------------------------------------------ вход
+      Column {
+        scroll: true
+        gap: 10
+        padding: [16, 12]
+        Text { text: "OmaGram Widget"; style: title }
+        if blocked {
+          // Telegram limits login attempts per number, not per device: another
+          // number can be entered right away, the blocked one must wait.
+          Text { text: (uiLanguage == "en" ? "Sign-in for this number is temporarily blocked" : "вход для этого номера заблокирован"); style: title; color: red }
+          Text { text: (uiLanguage == "en" ? "Try this number again in ${blockedFor}; you can try another number now." : "тот же номер — через ${blockedFor}; другой номер можно попробовать сейчас."); style: muted }
+        }
+        if st == null || st.api_missing != true {
+          Text { text: (uiLanguage == "en" ? "Sign in with your phone number, Telegram code, and two-step verification password if enabled." : "Вход в ваш аккаунт: номер, код из Telegram и пароль двухэтапной проверки, если он есть."); style: muted }
+        }
+        if st != null && st.api_missing == true {
+          Text { text: (uiLanguage == "en" ? "Your own API keys are needed" : "Нужны ваши API-ключи"); style: body; color: accent }
+          Text {
+            text: (uiLanguage == "en" ? "OmaGram ships without keys. Create an app at my.telegram.org → API development tools, then enter its api_id and api_hash. The keys stay on this phone." : "OmaGram идёт без ключей. Создайте приложение на my.telegram.org → API development tools и введите его api_id и api_hash. Ключи остаются на этом телефоне.")
+            style: muted
+          }
+          Button {
+            text: (uiLanguage == "en" ? "Enter API keys" : "ввести API-ключи")
+            onTap: { view = "apiKeys"; apiId = ""; apiHash = ""; apiReply = "" }
+          }
+          Text { text: "my.telegram.org/apps"; style: small; color: accent; onTap: run("xdg-open https://my.telegram.org/apps") }
+        } else {
+        let loginReply = loginResult == "" ? null : parseJson(loginResult)
+        let loginPending = loginReply.pending ?? st.pending
+        let loginNotice = loginReply.notice ?? (loginReply.pending != null ? null : st.notice)
+        if loginReply.error != null {
+          Text { text: (uiLanguage == "en" ? "Sign-in error: " : "Ошибка входа: ") + loginReply.error; color: red }
+        } else if loginNotice != null {
+          Text { text: loginNotice; color: accent }
+        }
+        if !blocked && loginPending.password {
+          Text { text: (uiLanguage == "en" ? "Two-step verification password" : "пароль двухэтапной проверки"); style: small }
+          Input {
+            placeholder: (uiLanguage == "en" ? "Password" : "пароль")
+            password: true
+            onChange: pass = value
+            onSubmit: { if value != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(value)}") } }
+          }
+          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if pass != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(pass)}") } } }
+        } else if !blocked && loginPending.phone {
+          Text { text: (uiLanguage == "en" ? "Code from Telegram or SMS" : "код из приложения или SMS"); style: small }
+          Input {
+            placeholder: (uiLanguage == "en" ? "12345" : "12345")
+            onChange: code = value
+            onSubmit: { if trim(value) != "" { loginResult = run("~/.local/bin/tg-mini login code ${sh(trim(value))}") } }
+          }
+          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if trim(code) != "" { loginResult = run("~/.local/bin/tg-mini login code ${sh(trim(code))}") } } }
+          if loginPending.resend_at != null {
+            if (now ?? 0) >= loginPending.resend_at {
+              Button {
+                text: (uiLanguage == "en" ? "Try another delivery method" : "получить код другим способом")
+                onTap: loginResult = run("~/.local/bin/tg-mini login resend")
+              }
+            } else {
+              Text { text: (uiLanguage == "en" ? "Another delivery method in ${ceil(loginPending.resend_at - (now ?? loginPending.resend_at))} s" : "Другой способ через ${ceil(loginPending.resend_at - (now ?? loginPending.resend_at))} с"); style: small; color: muted }
+            }
+          } else if loginPending.alternate_delivery == false {
+            Text { text: (uiLanguage == "en" ? "Telegram offered no other delivery method for this request." : "Telegram не предложил другой способ доставки для этого запроса."); style: small; color: muted }
+          }
+        } else {
+          Text { text: (uiLanguage == "en" ? "Phone number" : "номер телефона"); style: small }
+          Input {
+            placeholder: (uiLanguage == "en" ? "+1 555 123 4567" : "+7 999 123-45-67")
+            onChange: phone = value
+            onSubmit: { if trim(value) != "" { loginResult = run("~/.local/bin/tg-mini login phone ${sh(trim(value))}") } }
+          }
+          Button { text: (uiLanguage == "en" ? "Get code" : "получить код"); onTap: { if trim(phone) != "" { loginResult = run("~/.local/bin/tg-mini login phone ${sh(trim(phone))}") } } }
+        }
+        if loginPending.phone || blocked {
+          Text {
+            text: (uiLanguage == "en" ? "Use another number / start over" : "другой номер / начать заново")
+            style: small
+            color: muted
+            onTap: loginResult = run("~/.local/bin/tg-mini login reset")
+          }
+        }
+        Button {
+          text: (uiLanguage == "en" ? "Sign in by QR" : "войти по QR")
+          onTap: { loginResult = ""; qrBrowserReply = ""; view = "qrLogin" }
+        }
+        }
+        Text { text: (uiLanguage == "en" ? "Proxy" : "прокси"); style: small; color: accent; onTap: view = "settings" }
+        Spacer { height: 8 }
+      }
+    } else if view == "chat" {
+      // ------------------------------------------------------------ чат
+      Column {
+        Row {
+          align: center
+          gap: 10
+          padding: [12, 8]
+          Text { text: "←"; style: title; color: accent; onTap: { chatId = 0; view = "chats"; refresh() } }
+          Text {
+            text: chatTitle
+            style: title
+            font: sans
+            maxLines: 1
+            weight: 1
+          }
+        }
+        if messagesCurrent && msgs.ok == false && msgs.error != "sync_busy" {
+          Text { text: msgs.error ?? (uiLanguage == "en" ? "Error" : "ошибка"); style: small; color: red; padding: [12, 4] }
+        }
+        Column {
+          lazy: true
+          reverse: true
+          weight: 1
+          gap: 6
+          padding: [12, 4]
+          onPull: {
+            if hasChatMessages && chatMessages.has_older != false {
+              messageLimit = messageLimit + 60
+              refresh()
+            }
+          }
+          for m in items key m.id {
+            let mediaW = max(m.media_width ?? 240, 1)
+            let mediaH = max(m.media_height ?? 190, 1)
+            let mediaScale = min(240 / mediaW, 190 / mediaH)
+            let pollTotalVotes = m.poll != null ? (m.poll.total_voters ?? 0) : 0
+            Row {
+              justify: m.out ? "end" : "start"
+              Box {
+                background: m.out ? alpha(accent, 0.22) : surface
+                radius: 10 * corners
+                padding: [10, 6]
+                Column {
+                  gap: 2
+                  if m.reply_to != null {
+                    Text {
+                      text: "↪ " + (m.reply_to.sender != null ? m.reply_to.sender + ": " : "") + (m.reply_to.text == "сообщение недоступно" ? (uiLanguage == "en" ? "Message unavailable" : "сообщение недоступно") : m.reply_to.text)
+                      style: small
+                      color: accent
+                      maxLines: 2
+                      font: sans
+                    }
+                  }
+                  if !m.out && kind != "user" && m.sender != null {
+                    Text { text: m.sender; style: small; color: accent; font: sans }
+                  }
+                  if len(m.album ?? []) > 1 {
+                    Grid {
+                      columns: 2
+                      gap: 3
+                      for a in m.album key a.id {
+                        Box {
+                          height: 96
+                          fill: true
+                          clip: true
+                          background: surface
+                          if a.media_path != null {
+                            Image { src: a.media_path; fill: true; fit: cover; label: a.media_name ?? (a.media != null ? (a.media == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (a.media == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (a.media == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (a.media == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (a.media == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (a.media == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (a.media == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (a.media == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (a.media == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (a.media == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (a.media == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (a.media == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : a.media)))))))))))) : (uiLanguage == "en" ? "Media" : "медиа")) }
+                          } else {
+                            Text { text: a.media != null ? (a.media == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (a.media == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (a.media == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (a.media == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (a.media == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (a.media == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (a.media == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (a.media == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (a.media == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (a.media == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (a.media == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (a.media == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : a.media)))))))))))) : (uiLanguage == "en" ? "Media" : "медиа"); style: small; color: muted; align: center }
+                          }
+                        }
+                      }
+                    }
+                  } else if m.media_path != null {
+                    Image { src: m.media_path; width: mediaW * mediaScale; height: mediaH * mediaScale; fit: contain; label: m.media_name ?? (m.media != null ? (m.media == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (m.media == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (m.media == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (m.media == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (m.media == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (m.media == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (m.media == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (m.media == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (m.media == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (m.media == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (m.media == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (m.media == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : m.media)))))))))))) : (uiLanguage == "en" ? "Media" : "медиа")) }
+                  }
+                  if m.poll != null {
+                    Column {
+                      gap: 5
+                      Text { text: m.poll.question; bold: true; font: sans }
+                      if m.poll.multiple { Text { text: (uiLanguage == "en" ? "Choose one or more answers" : "можно выбрать несколько вариантов"); style: small; color: muted } }
+                      if m.poll.revoting_disabled && len(m.poll.answers.filter(x => x.chosen)) > 0 { Text { text: (uiLanguage == "en" ? "Your vote cannot be changed" : "голос нельзя изменить"); style: small; color: muted } }
+                      for a in m.poll.answers key a.option {
+                        let percent = pollTotalVotes > 0 && a.voters != null ? round(a.voters * 100 / pollTotalVotes) : 0
+                        Column {
+                          gap: 2
+                          Button {
+                            text: (a.chosen ? "✓ " : (a.correct ? "✓ " : "○ ")) + a.text + (pollTotalVotes > 0 ? "  ${percent}%" : "")
+                            color: a.chosen || a.correct ? accent : foreground
+                            onTap: {
+                              if !m.poll.closed && (!m.poll.revoting_disabled || len(m.poll.answers.filter(x => x.chosen)) == 0) {
+                                let chosen = m.poll.answers.filter(x => x.chosen).map(x => x.option)
+                                let options = m.poll.multiple
+                                  ? (contains(chosen, a.option) ? chosen.filter(x => x != a.option) : chosen + [a.option])
+                                  : [a.option]
+                                pollNotice = ""
+                                pollNoticeUntil = 0
+                                pollAction = ""
+                                pollAction = run("~/.local/bin/tg-mini vote ${int(chatId)} ${int(m.id)} ${sh(join(options, ","))}")
+                              }
+                            }
+                          }
+                          if pollTotalVotes > 0 {
+                            Progress { value: percent; max: 100; color: a.correct ? green : accent }
+                            Text { text: "${a.voters ?? 0} · ${percent}%"; style: small; color: muted }
+                          }
+                        }
+                      }
+                      Text { text: (uiLanguage == "en" ? "${pollTotalVotes} votes${m.poll.closed ? " · closed" : ""}" : "голосов: ${pollTotalVotes}${m.poll.closed ? " · завершён" : ""}"); style: small; color: muted }
+                      if m.poll.solution != null && m.poll.solution != "" { Text { text: (uiLanguage == "en" ? "Solution: " : "ответ: ") + m.poll.solution; style: small; color: accent } }
+                    }
+                  } else if m.text != "" { Text { text: m.text; font: sans } }
+                  if len(m.custom_emoji_images ?? []) > 0 {
+                    Row {
+                      gap: 2
+                      for customImage in m.custom_emoji_images key customImage.id {
+                        Image { src: customImage.path; width: 22; height: 22; fit: contain; label: "custom emoji" }
+                      }
+                    }
+                  }
+                  if m.text == "" && m.poll == null && m.media_path == null && len(m.album ?? []) <= 1 {
+                    Text { text: (m.media != null ? (m.media == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (m.media == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (m.media == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (m.media == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (m.media == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (m.media == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (m.media == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (m.media == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (m.media == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (m.media == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (m.media == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (m.media == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : m.media)))))))))))) : (uiLanguage == "en" ? "File" : "файл")) + (m.media_name != null ? " · " + m.media_name : ""); font: sans }
+                  }
+                  if m.has_media {
+                    Row {
+                      align: center
+                      gap: 8
+                      if m.media_path != null { Text { text: m.media != null ? (m.media == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (m.media == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (m.media == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (m.media == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (m.media == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (m.media == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (m.media == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (m.media == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (m.media == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (m.media == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (m.media == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (m.media == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : m.media)))))))))))) : (uiLanguage == "en" ? "Media" : "медиа"); style: small; color: muted } }
+                      if m.media != "фото" || m.media_path == null {
+                        Text {
+                          text: m.media == "голосовое" || m.media == "аудио" ? (uiLanguage == "en" ? "▶ Listen" : "▶ слушать") : m.media == "видео" || m.media == "кружок" || m.media == "гиф" ? (uiLanguage == "en" ? "▶ Play" : "▶ смотреть") : m.media == "стикер" ? (uiLanguage == "en" ? "View" : "просмотр") : (uiLanguage == "en" ? "Open with…" : "открыть через…")
+                          style: small
+                          color: accent
+                          onTap: {
+                            mediaOpenAction = ""
+                            mediaOpenAction = run("~/.local/bin/tg-mini download ${int(chatId)} ${int(m.id)} single")
+                          }
+                        }
+                      }
+                      Text {
+                        text: len(m.album ?? []) > 1 ? (uiLanguage == "en" ? "↓ Save album" : "↓ сохранить альбом") : (uiLanguage == "en" ? "↓ Save media" : "↓ сохранить")
+                        style: small
+                        color: accent
+                        onTap: {
+                          mediaAction = ""
+                          mediaAction = run("~/.local/bin/tg-mini download ${int(chatId)} ${int(m.id)}")
+                        }
+                      }
+                    }
+                  }
+                  if len(m.reactions ?? []) > 0 {
+                    Row {
+                      gap: 3
+                      for reaction in m.reactions.filter(r => !r.custom || r.image_path != null || (r.alt != null && r.alt != "" && r.alt != "✨")) key (reaction.custom ? reaction.document_id : reaction.emoji) {
+                        let reactionValue = reaction.custom ? "custom:${int(reaction.document_id)}" : reaction.emoji
+                        Row {
+                          gap: 2
+                          align: center
+                          onTap: {
+                            reactionAction = ""
+                            reactionAction = run("~/.local/bin/tg-mini react ${int(chatId)} ${int(m.id)} ${sh(reactionValue)}")
+                          }
+                          Box {
+                            width: 24
+                            height: 24
+                            align: center
+                            radius: 6 * corners
+                            background: reaction.chosen ? alpha(accent, 0.22) : alpha(surface, 0.8)
+                            if reaction.custom && reaction.image_path != null {
+                              Image { src: reaction.image_path; width: 20; height: 20; fit: contain; label: reaction.alt }
+                            } else {
+                              Text {
+                                text: reaction.custom ? (reaction.alt ?? "") : reaction.emoji
+                                fontSize: 18
+                                align: center
+                                color: reaction.chosen ? accent : foreground
+                              }
+                            }
+                          }
+                          Text {
+                            text: "${reaction.count}"
+                            style: small
+                            color: reaction.chosen ? accent : muted
+                          }
+                        }
+                      }
+                    }
+                  }
+                  Text {
+                    text: reactionTargetId == m.id ? "×" : (uiLanguage == "en" ? "+ reaction" : "+ реакция")
+                    style: small
+                    color: accent
+                    onTap: { reactionTargetId = reactionTargetId == m.id ? 0 : m.id }
+                  }
+                  if reactionTargetId == m.id {
+                    Grid {
+                      columns: 4
+                      gap: 4
+                      for emoji in ["👍", "❤️", "😂", "🔥", "😮", "😢", "👏", "🎉"] key emoji {
+                        Button {
+                          text: emoji
+                          color: foreground
+                          onTap: {
+                            reactionAction = ""
+                            reactionAction = run("~/.local/bin/tg-mini react ${int(chatId)} ${int(m.id)} ${sh(emoji)}")
+                            reactionTargetId = 0
+                          }
+                        }
+                      }
+                      for custom in (customRx.items ?? []).filter(c => c.image_path != null || (c.alt != null && c.alt != "" && c.alt != "✨")) key custom.id {
+                        Row {
+                          gap: 3
+                          if custom.image_path != null {
+                            Image { src: custom.image_path; width: 24; height: 24; fit: contain; label: custom.alt }
+                          }
+                          Button {
+                            text: custom.image_path != null ? " " : custom.alt
+                            color: foreground
+                            onTap: {
+                              reactionAction = ""
+                              reactionAction = run("~/.local/bin/tg-mini react ${int(chatId)} ${int(m.id)} ${sh("custom:" + str(custom.id))}")
+                              reactionTargetId = 0
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  Row {
+                    justify: end
+                    gap: 8
+                    Text {
+                      text: (uiLanguage == "en" ? "Reply" : "ответить")
+                      style: small
+                      color: accent
+                      onTap: {
+                        replyId = m.id
+                        replyPreview = (m.out ? (uiLanguage == "en" ? "You: " : "вы: ") : (m.sender != null ? m.sender + ": " : "")) + (m.text != "" ? m.text : (m.media ?? (uiLanguage == "en" ? "Media" : "медиа")))
+                      }
+                    }
+                    Text { text: fmtTime(m.date, "HH:mm"); style: small; color: muted }
+                  }
+                }
+              }
+            }
+          }
+          if !hasChatMessages {
+            Text { text: (uiLanguage == "en" ? "Loading messages…" : "загружаю сообщения…"); style: muted; padding: [4, 6] }
+          }
+        }
+        if pollNotice != "" { Text { text: pollNotice; style: small; color: accent; padding: [4, 8] } }
+        if sendErr != "" { Text { text: sendErr; style: small; color: red; padding: [12, 2] } }
+        if mediaInfo != "" { Text { text: mediaInfo; style: small; color: accent; padding: [12, 2] } }
+        if canSend {
+          if replyId != 0 {
+            Row {
+              align: center
+              gap: 8
+              padding: [4, 8]
+              Text { text: "↪ ${replyPreview}"; style: small; color: accent; weight: 1; maxLines: 2 }
+              Text { text: "×"; color: muted; onTap: { replyId = 0; replyPreview = "" } }
+            }
+          }
+          Row {
+            align: bottom
+            gap: 6
+            padding: [12, 6]
+            Button {
+              text: "📎"
+              onTap: {
+                picked = ""
+                picked = run("omalauncher pick")
+              }
+            }
+            Input {
+              text: draft
+              lines: 4
+              placeholder: (uiLanguage == "en" ? "Message" : "сообщение")
+              weight: 1
+              onSubmit: {
+                let t = trim(value)
+                if t != "" {
+                  draft = t
+                  sent = ""
+                  if replyId != 0 {
+                    sent = run("~/.local/bin/tg-mini reply ${int(chatId)} ${int(replyId)} ${sh(t)}")
+                  } else {
+                    sent = run("~/.local/bin/tg-mini send ${int(chatId)} ${sh(t)}")
+                  }
+                }
+              }
+            }
+          }
+        } else if hasChatMessages && chatMessages.chat != null {
+          Text { text: (uiLanguage == "en" ? "You cannot send messages here" : "нет прав на отправку"); style: small; color: muted; padding: [12, 6] }
+        }
+        Spacer { height: 8 }
+      }
+    } else {
+      // ------------------------------------------------------------ чаты
+      Column {
+        Row {
+          align: center
+          gap: 8
+          padding: [12, 8]
+          Text {
+            text: st.me != null && st.me.name != null && st.me.name != "" ? st.me.name : (uiLanguage == "en" ? "Telegram" : "Telegram")
+            style: title
+            weight: 1
+          }
+          if allUnread > 0 {
+            Text {
+              text: allUnread > 99 ? "99+" : str(allUnread)
+              style: small
+              color: background
+              background: accent
+              padding: [6, 1]
+              radius: 9
+            }
+          }
+          Text { text: "⚙"; style: title; color: muted; onTap: view = "settings" }
+        }
+
+        // Папки сверху: «Все» и папки аккаунта с непрочитанными.
+        Row {
+          scroll: true
+          gap: 6
+          padding: [12, 2]
+          for f in folders key f.id {
+            if f.id != 1 {
+              Row {
+                gap: 4
+                padding: [10, 4]
+                radius: 8 * corners
+                background: f.id == folder ? accent : surface
+                onTap: folder = f.id
+                Text {
+                  text: (f.emoji != null ? f.emoji + " " : "") + (f.id == 0 ? (uiLanguage == "en" ? "All" : "всё") : f.title) + "  " + str(f.count ?? 0)
+                  style: small
+                  font: sans
+                  color: f.id == folder ? background : (f.unread > 0 ? foreground : muted)
+                }
+              }
+            }
+          }
+        }
+
+        Input { placeholder: (uiLanguage == "en" ? "Search chats" : "поиск по чатам"); clear: true; onChange: q = value; padding: [12, 2] }
+
+        if list.error == "sync_busy" && !haveChats {
+          Text { text: (uiLanguage == "en" ? "Updating chats…" : "обновляю чаты…"); style: small; color: muted; padding: [12, 2] }
+        } else if list != null && list.ok == false && list.error != "sync_busy" {
+          Text { text: list.error ?? (uiLanguage == "en" ? "Could not load chats" : "не удалось получить чаты"); style: small; color: red; padding: [12, 2] }
+        }
+
+        Column {
+          lazy: true
+          weight: 1
+          gap: 2
+          padding: [8, 0]
+          onPull: {
+            run("~/.local/bin/tg-mini sync")
+          }
+          if folder == 0 && archiveInAll {
+            Text {
+              text: (uiLanguage == "en" ? "Archive" : "Архив")
+              style: small
+              color: accent
+              padding: [8, 8, 2, 8]
+              onTap: { folder = 1; q = ""; refresh() }
+            }
+          } else if folder == 1 {
+            Text {
+              text: (uiLanguage == "en" ? "Archive" : "Архив")
+              style: small
+              color: accent
+              padding: [8, 8, 2, 8]
+              onTap: { folder = 0; refresh() }
+            }
+          }
+          for c in shown key c.id {
+            Row {
+              align: center
+              gap: 10
+              padding: [10, 8]
+              background: c.pinned ? alpha(accent, 0.06) : transparent
+              onTap: {
+                chatId = c.id
+                messageLimit = 120
+                chatTitle = c.title
+                sendErr = ""
+                draft = ""
+                view = "chat"
+              }
+              Column {
+                weight: 1
+                gap: 2
+                Text { text: (c.pinned ? "📌 " : "") + c.title; maxLines: 1; font: sans }
+                Text {
+                  text: (c.lastOut ? (uiLanguage == "en" ? "You: " : "вы: ") : "") + (c.last != "" ? c.last : (c.lastMedia != null ? (c.lastMedia == "фото" ? (uiLanguage == "en" ? "Photo" : "Фото") : (c.lastMedia == "видео" ? (uiLanguage == "en" ? "Video" : "Видео") : (c.lastMedia == "гиф" ? (uiLanguage == "en" ? "GIF" : "ГИФ") : (c.lastMedia == "кружок" ? (uiLanguage == "en" ? "Video note" : "Видеосообщение") : (c.lastMedia == "голосовое" ? (uiLanguage == "en" ? "Voice message" : "Голосовое") : (c.lastMedia == "аудио" ? (uiLanguage == "en" ? "Audio" : "Аудио") : (c.lastMedia == "стикер" ? (uiLanguage == "en" ? "Sticker" : "Стикер") : (c.lastMedia == "файл" ? (uiLanguage == "en" ? "File" : "Файл") : (c.lastMedia == "ссылка" ? (uiLanguage == "en" ? "Link" : "Ссылка") : (c.lastMedia == "гео" ? (uiLanguage == "en" ? "Location" : "Геопозиция") : (c.lastMedia == "контакт" ? (uiLanguage == "en" ? "Contact" : "Контакт") : (c.lastMedia == "опрос" ? (uiLanguage == "en" ? "Poll" : "Опрос") : c.lastMedia)))))))))))) : "…"))
+                  style: small
+                  font: sans
+                  color: muted
+                  maxLines: 1
+                }
+              }
+              Column {
+                align: end
+                gap: 3
+                Text { text: fmtTime(c.date, "HH:mm"); style: small; color: muted }
+                if c.unread > 0 {
+                  Text {
+                    text: c.unread > 99 ? "99+" : str(c.unread)
+                    style: small
+                    color: background
+                    background: c.muted ? alpha(accent, 0.4) : accent
+                    padding: [6, 1]
+                    radius: 9
+                  }
+                }
+              }
+            }
+          }
+          if !haveChats {
+            Text { text: (uiLanguage == "en" ? "Loading chats…" : "загружаю чаты…"); style: muted; padding: [12, 8] }
+          } else if len(shown) == 0 {
+            Text { text: ql != "" ? (uiLanguage == "en" ? "Nothing found" : "ничего не нашлось") : (uiLanguage == "en" ? "This folder is empty" : "в этой папке пусто"); style: muted; padding: [12, 8] }
+          }
+        }
+        Spacer { height: 8 }
+      }
+    }
+  }
+  }
+}
+
+

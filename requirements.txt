@@ -1,0 +1,8 @@
+Telethon==1.46.0
+cryptography==51.0.0
+qrcode==8.2
+pypng==0.20220715.0
+python-socks==3.2.2
+pyaes==1.6.1
+pyasn1==0.6.5
+rsa==4.9.1
