@@ -4,7 +4,7 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-base="${HOME:?}/.local/share/tgmini"
+base="${HOME:?}/.local/share/omagram"
 bin="$HOME/.local/bin"
 widgets="$HOME/.config/omalauncher/widgets"
 
@@ -24,17 +24,17 @@ fi
 "$base/venv/bin/python" -m pip install --quiet --upgrade pip
 "$base/venv/bin/python" -m pip install --quiet -r "$here/requirements.txt"
 
-install -m 700 "$here/tgmini.py" "$base/tgmini.py"
+install -m 700 "$here/omagram.py" "$base/omagram.py"
 
-cat > "$bin/tg-mini" <<'WRAP'
+cat > "$bin/omagram" <<'WRAP'
 #!/bin/sh
-# tg-mini: the Telegram helper behind the OmaGram widget.
-base="${HOME:?}/.local/share/tgmini"
-exec "$base/venv/bin/python" "$base/tgmini.py" "$@"
+# omagram: the Telegram helper behind the OmaGram widget.
+base="${HOME:?}/.local/share/omagram"
+exec "$base/venv/bin/python" "$base/omagram.py" "$@"
 WRAP
-chmod 755 "$bin/tg-mini"
+chmod 755 "$bin/omagram"
 
-install -m 644 "$here/widget/widget.owl" "$widgets/tg-mini.owl"
+install -m 644 "$here/widget/widget.owl" "$widgets/omagram.owl"
 
-"$base/venv/bin/python" -m py_compile "$base/tgmini.py"
+"$base/venv/bin/python" -m py_compile "$base/omagram.py"
 echo "OmaGram installed. Open the widget and enter your own API keys (my.telegram.org/apps)."

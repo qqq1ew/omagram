@@ -1,6 +1,6 @@
 widget "OmaGram Widget" {
   // Мини-клиент Telegram: вход по номеру и коду, папки, чаты, чтение и
-  // отправка. Вся работа — в ~/.local/share/tgmini (Telethon): каждая
+  // отправка. Вся работа — в ~/.local/share/omagram (Telethon): каждая
   // команда это короткий процесс, который печатает JSON. Это не exteraGram
   // и не web.telegram.org, поэтому прокси настраиваются здесь же.
   meta { owl: 24; description: "Telegram client: folders, chats, channel feed, media, reactions, proxy and QR login"; version: "0.5"; license: "MIT"; category: "productivity" }
@@ -44,7 +44,6 @@ widget "OmaGram Widget" {
   state pollNoticeUntil = 0
   state reactionTargetId = 0
   state reactionAction = ""
-  state picked = ""
   state mediaAction = ""
   state mediaOpenAction = ""
   state mediaInfo = ""
@@ -84,20 +83,20 @@ widget "OmaGram Widget" {
   let feedCount = bigTile ? min((rows ?? 6) - 1, 9) : max(2, 2 * ((rows ?? 2) - 1))
 
   // status, folders, chats of the folder, messages of the open chat: each is
-  // one short-lived tg-mini process, JSON on stdout.
-  source liveStatus = cmd("~/.local/bin/tg-mini status") every 45s json timeout 30s
+  // one short-lived omagram process, JSON on stdout.
+  source liveStatus = cmd("~/.local/bin/omagram status") every 60s json timeout 30s
   source now = clock every 1s
-  source qrState = file("~/.config/tgmini/qr-login.json") json
-  source qrBrowser = file("~/.config/tgmini/qr-browser.json") json
-  source list = cmd("~/.local/bin/tg-mini chats ${int(folder)} 2000") every 10s json timeout 180s
-  source msgs = cmd(view == "chat" && chatId != 0 ? "~/.local/bin/tg-mini messages ${int(chatId)} ${int(messageLimit)} active" : "~/.local/bin/tg-mini messages 0 1") every 10s json timeout 60s
-  source customRx = cmd("~/.local/bin/tg-mini custom-reactions") every 60s json timeout 30s
+  source qrState = file("~/.config/omagram/qr-login.json") json
+  source qrBrowser = file("~/.config/omagram/qr-browser.json") json
+  source list = cmd("~/.local/bin/omagram chats ${int(folder)} 2000") every 60s json timeout 180s
+  source msgs = cmd(view == "chat" && chatId != 0 ? "~/.local/bin/omagram messages ${int(chatId)} ${int(messageLimit)} active" : "true") every 10s json timeout 60s
+  source customRx = cmd("~/.local/bin/omagram custom-reactions") every 5m json timeout 30s
   // Keep the text feed instant and warm media previews in the background. That
   // way expanding from five to six rows can show pictures without waiting for
   // the first thumbnail download; rows in the command also trigger a fast
   // cached refresh as soon as the tile is resized.
-  source feedText = cmd("~/.local/bin/tg-mini feed 9 text") every 15s json timeout 45s
-  source feedMedia = cmd("~/.local/bin/tg-mini feed 9 media ${int(rows ?? 0)}") every 20s json timeout 45s
+  source feedText = cmd("~/.local/bin/omagram feed 9 text") every 60s json timeout 45s
+  source feedMedia = cmd("~/.local/bin/omagram feed 9 media ${int(rows ?? 0)}") every 60s json timeout 45s
   let feed = feedText != null && feedText.ok == true ? feedText : feedMedia
 
   onTap: screen()
@@ -167,7 +166,7 @@ widget "OmaGram Widget" {
     }
   }
 
-  // A send puts tg-mini's answer into `sent`: clear the field only when it
+  // A send puts omagram's answer into `sent`: clear the field only when it
   // really went out, and keep the text if it didn't.
   on sent {
     let r = value == "" ? null : parseJson(value)
@@ -182,18 +181,6 @@ widget "OmaGram Widget" {
         replyPreview = ""
       } else {
         sendErr = (uiLanguage == "en" ? "Could not send message" : "не отправлено")
-      }
-    }
-  }
-
-  on picked {
-    let path = first(split(trim(value), "\n"))
-    if path != null && path != "" {
-      sent = ""
-      if replyId != 0 {
-        sent = run("~/.local/bin/tg-mini replyfile ${int(chatId)} ${int(replyId)} ${sh(path)}")
-      } else {
-        sent = run("~/.local/bin/tg-mini sendfile ${int(chatId)} ${sh(path)}")
       }
     }
   }
@@ -325,8 +312,12 @@ widget "OmaGram Widget" {
           Canvas {
             width: 38
             height: 38
-            path([[7, 17], [31, 7], [24, 31], [17, 23], [13, 28], [13, 20]], closed: true, fill: background)
-            path([[13, 20], [31, 7], [17, 23]], stroke: accent, width: 1.5)
+            path([[9, 9], [14, 14], [24, 14], [29, 9], [29, 24], [19, 32], [9, 24]], closed: true, fill: background)
+            circle(14.5, 20, 4.2, fill: accent)
+            circle(23.5, 20, 4.2, fill: accent)
+            circle(14.5, 20, 1.8, fill: background)
+            circle(23.5, 20, 1.8, fill: background)
+            path([[17, 25], [21, 25], [19, 28.5]], closed: true, fill: accent)
           }
         }
         Column {
@@ -443,7 +434,7 @@ widget "OmaGram Widget" {
                 ttlNotice = ""
                 ttlReply = ""
                 ttlSaveUntil = (now ?? 0) + 10
-                ttlReply = run("~/.local/bin/tg-mini cache ttl ${sh(ttlTarget)} ${sh(ttlHours ?? hours)} ${sh(ttlMinutes ?? minutes)} ${sh(ttlSeconds ?? seconds)}")
+                ttlReply = run("~/.local/bin/omagram cache ttl ${sh(ttlTarget)} ${sh(ttlHours ?? hours)} ${sh(ttlMinutes ?? minutes)} ${sh(ttlSeconds ?? seconds)}")
               }
             }
           }
@@ -473,7 +464,7 @@ widget "OmaGram Widget" {
           Text { text: (uiLanguage == "en" ? "Your own Telegram API keys are needed before signing in." : "Для входа нужны ваши API-ключи Telegram."); style: small; color: accent }
           Button {
             text: (uiLanguage == "en" ? "Enter API keys" : "ввести API-ключи")
-            onTap: { run("~/.local/bin/tg-mini qr cancel"); apiId = ""; apiHash = ""; apiReply = ""; view = "apiKeys" }
+            onTap: { run("~/.local/bin/omagram qr cancel"); apiId = ""; apiHash = ""; apiReply = ""; view = "apiKeys" }
           }
         } else if qrState.phase == "password" {
           Text { text: (uiLanguage == "en" ? "QR accepted. Enter your two-step verification password." : "QR принят. Введите пароль двухэтапной проверки."); style: small; color: accent }
@@ -481,7 +472,7 @@ widget "OmaGram Widget" {
             placeholder: (uiLanguage == "en" ? "Password" : "пароль")
             password: true
             onChange: pass = value
-            onSubmit: { if value != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(value)}") } }
+            onSubmit: { if value != "" { loginResult = run("~/.local/bin/omagram login password ${sh(value)}") } }
           }
           if qrReply.notice != null {
             Text { text: qrReply.notice; color: red }
@@ -489,7 +480,7 @@ widget "OmaGram Widget" {
           if qrReply.error != null {
             Text { text: (uiLanguage == "en" ? "Sign-in error: " : "Ошибка входа: ") + qrReply.error; color: red }
           }
-          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if pass != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(pass)}") } } }
+          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if pass != "" { loginResult = run("~/.local/bin/omagram login password ${sh(pass)}") } } }
         } else if browserAddress.endpoint != null && (now == null || browserAddress.expires > now) {
           Text { text: browserAddress.endpoint; font: sans; color: accent; onTap: copy(browserAddress.endpoint) }
         } else {
@@ -497,7 +488,7 @@ widget "OmaGram Widget" {
             text: (uiLanguage == "en" ? "Show QR in browser" : "показать QR в браузере")
             onTap: {
               qrBrowserReply = ""
-              qrBrowserReply = run("~/.local/bin/tg-mini qr browser")
+              qrBrowserReply = run("~/.local/bin/omagram qr browser")
             }
           }
           if browserReply.ok == false {
@@ -509,7 +500,7 @@ widget "OmaGram Widget" {
         }
         Button {
           text: (uiLanguage == "en" ? "Back" : "назад")
-          onTap: { view = "chats"; run("~/.local/bin/tg-mini qr cancel") }
+          onTap: { view = "chats"; run("~/.local/bin/omagram qr cancel") }
         }
       }
     } else if view == "apiKeys" {
@@ -544,7 +535,7 @@ widget "OmaGram Widget" {
             text: (uiLanguage == "en" ? "Save" : "сохранить")
             onTap: {
               apiReply = ""
-              apiReply = run("~/.local/bin/tg-mini apikeys ${sh(trim(apiId))} ${sh(trim(apiHash))}")
+              apiReply = run("~/.local/bin/omagram apikeys ${sh(trim(apiId))} ${sh(trim(apiHash))}")
             }
           }
           Button {
@@ -605,7 +596,7 @@ widget "OmaGram Widget" {
           color: accent
           onTap: {
             chatCache = []
-            run("~/.local/bin/tg-mini archive ${sh(archiveCommand)}")
+            run("~/.local/bin/omagram archive ${sh(archiveCommand)}")
             refresh()
           }
         }
@@ -613,9 +604,9 @@ widget "OmaGram Widget" {
           text: loggingEnabled ? (uiLanguage == "en" ? "Error log: on" : "журнал ошибок: включён") : (uiLanguage == "en" ? "Error log: off" : "журнал ошибок: выключен")
           style: small
           color: accent
-          onTap: run("~/.local/bin/tg-mini logging ${sh(loggingCommand)}")
+          onTap: run("~/.local/bin/omagram logging ${sh(loggingCommand)}")
         }
-        Text { text: (uiLanguage == "en" ? "Error log: ~/.config/tgmini/logs/tg-mini.log" : "журнал: ~/.config/tgmini/logs/tg-mini.log"); style: small; color: muted }
+        Text { text: (uiLanguage == "en" ? "Error log: ~/.config/omagram/logs/omagram.log" : "журнал: ~/.config/omagram/logs/omagram.log"); style: small; color: muted }
         Text { text: (uiLanguage == "en" ? "Data on this phone" : "данные на телефоне"); style: title }
         Text {
           text: (uiLanguage == "en" ? "Session, chat cache and proxy secret are encrypted; the key lies next to them, so this protects from casual viewing, not from someone with access to your Linux. Photo and video previews in the cache are not encrypted: \"Clear cache\" removes them. Saved files go to /sdcard/Download, where other Android apps can read them. The log holds no phone numbers or message text." : "Сессия, кэш чатов и секрет прокси зашифрованы; ключ лежит рядом, так что это защита от случайного просмотра, а не от того, кто получил доступ к вашему Linux. Превью фото и видео в кэше не зашифрованы: «очистка кэша» их удаляет. Сохранённые файлы попадают в /sdcard/Download, где их могут читать другие приложения Android. В журнале нет номеров телефонов и текста сообщений.")
@@ -658,7 +649,7 @@ widget "OmaGram Widget" {
                 onTap: {
                   chatCache = []
                   cacheReply = ""
-                  cacheReply = run("~/.local/bin/tg-mini cache clear ${sh(cacheTarget)}")
+                  cacheReply = run("~/.local/bin/omagram cache clear ${sh(cacheTarget)}")
                   cacheOpen = false
                 }
               }
@@ -672,7 +663,7 @@ widget "OmaGram Widget" {
           gap: 6
           Button { text: "MTProxy"; onTap: proxyKind = "mtproxy" }
           Button { text: "SOCKS5"; onTap: proxyKind = "socks5" }
-          Button { text: (uiLanguage == "en" ? "Off" : "выкл"); color: red; onTap: { run("~/.local/bin/tg-mini proxy off"); proxyHost = ""; proxyPort = ""; proxySecret = "" } }
+          Button { text: (uiLanguage == "en" ? "Off" : "выкл"); color: red; onTap: { run("~/.local/bin/omagram proxy off"); proxyHost = ""; proxyPort = ""; proxySecret = "" } }
         }
         Text { text: proxyKind == "mtproxy" ? "MTProxy" : "SOCKS5"; style: small; color: accent }
         Input { placeholder: (uiLanguage == "en" ? "Host" : "хост"); onChange: proxyHost = value }
@@ -687,7 +678,7 @@ widget "OmaGram Widget" {
           text: (uiLanguage == "en" ? "Save" : "сохранить")
           onTap: {
             if proxyHost != "" && proxyPort != "" {
-              run("~/.local/bin/tg-mini proxy ${sh(proxyKind)} ${sh(proxyHost)} ${int(proxyPort)} ${sh(proxyKind == "mtproxy" ? proxySecret : proxyUser)} ${sh(proxyPass)}")
+              run("~/.local/bin/omagram proxy ${sh(proxyKind)} ${sh(proxyHost)} ${int(proxyPort)} ${sh(proxyKind == "mtproxy" ? proxySecret : proxyUser)} ${sh(proxyPass)}")
             }
           }
         }
@@ -707,7 +698,7 @@ widget "OmaGram Widget" {
           text: (uiLanguage == "en" ? "Test proxy" : "проверить прокси")
           onTap: {
             proxyTest = ""
-            proxyTest = run("~/.local/bin/tg-mini proxy test")
+            proxyTest = run("~/.local/bin/omagram proxy test")
           }
         }
         let proxyReply = proxyTest == "" ? null : parseJson(proxyTest)
@@ -750,7 +741,7 @@ widget "OmaGram Widget" {
               Button {
                 text: (uiLanguage == "en" ? "Sign out" : "выйти")
                 onTap: {
-                  logoutReply = run("~/.local/bin/tg-mini logout")
+                  logoutReply = run("~/.local/bin/omagram logout")
                   logoutConfirm = false
                   chatCache = []
                   chatId = 0
@@ -833,22 +824,22 @@ widget "OmaGram Widget" {
             placeholder: (uiLanguage == "en" ? "Password" : "пароль")
             password: true
             onChange: pass = value
-            onSubmit: { if value != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(value)}") } }
+            onSubmit: { if value != "" { loginResult = run("~/.local/bin/omagram login password ${sh(value)}") } }
           }
-          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if pass != "" { loginResult = run("~/.local/bin/tg-mini login password ${sh(pass)}") } } }
+          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if pass != "" { loginResult = run("~/.local/bin/omagram login password ${sh(pass)}") } } }
         } else if !blocked && loginPending.phone {
           Text { text: (uiLanguage == "en" ? "Code from Telegram or SMS" : "код из приложения или SMS"); style: small }
           Input {
             placeholder: (uiLanguage == "en" ? "12345" : "12345")
             onChange: code = value
-            onSubmit: { if trim(value) != "" { loginResult = run("~/.local/bin/tg-mini login code ${sh(trim(value))}") } }
+            onSubmit: { if trim(value) != "" { loginResult = run("~/.local/bin/omagram login code ${sh(trim(value))}") } }
           }
-          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if trim(code) != "" { loginResult = run("~/.local/bin/tg-mini login code ${sh(trim(code))}") } } }
+          Button { text: (uiLanguage == "en" ? "Sign in" : "войти"); onTap: { if trim(code) != "" { loginResult = run("~/.local/bin/omagram login code ${sh(trim(code))}") } } }
           if loginPending.resend_at != null {
             if (now ?? 0) >= loginPending.resend_at {
               Button {
                 text: (uiLanguage == "en" ? "Try another delivery method" : "получить код другим способом")
-                onTap: loginResult = run("~/.local/bin/tg-mini login resend")
+                onTap: loginResult = run("~/.local/bin/omagram login resend")
               }
             } else {
               Text { text: (uiLanguage == "en" ? "Another delivery method in ${ceil(loginPending.resend_at - (now ?? loginPending.resend_at))} s" : "Другой способ через ${ceil(loginPending.resend_at - (now ?? loginPending.resend_at))} с"); style: small; color: muted }
@@ -861,16 +852,16 @@ widget "OmaGram Widget" {
           Input {
             placeholder: (uiLanguage == "en" ? "+1 555 123 4567" : "+7 999 123-45-67")
             onChange: phone = value
-            onSubmit: { if trim(value) != "" { loginResult = run("~/.local/bin/tg-mini login phone ${sh(trim(value))}") } }
+            onSubmit: { if trim(value) != "" { loginResult = run("~/.local/bin/omagram login phone ${sh(trim(value))}") } }
           }
-          Button { text: (uiLanguage == "en" ? "Get code" : "получить код"); onTap: { if trim(phone) != "" { loginResult = run("~/.local/bin/tg-mini login phone ${sh(trim(phone))}") } } }
+          Button { text: (uiLanguage == "en" ? "Get code" : "получить код"); onTap: { if trim(phone) != "" { loginResult = run("~/.local/bin/omagram login phone ${sh(trim(phone))}") } } }
         }
         if loginPending.phone || blocked {
           Text {
             text: (uiLanguage == "en" ? "Use another number / start over" : "другой номер / начать заново")
             style: small
             color: muted
-            onTap: loginResult = run("~/.local/bin/tg-mini login reset")
+            onTap: loginResult = run("~/.local/bin/omagram login reset")
           }
         }
         Button {
@@ -980,7 +971,7 @@ widget "OmaGram Widget" {
                                 pollNotice = ""
                                 pollNoticeUntil = 0
                                 pollAction = ""
-                                pollAction = run("~/.local/bin/tg-mini vote ${int(chatId)} ${int(m.id)} ${sh(join(options, ","))}")
+                                pollAction = run("~/.local/bin/omagram vote ${int(chatId)} ${int(m.id)} ${sh(join(options, ","))}")
                               }
                             }
                           }
@@ -1017,7 +1008,7 @@ widget "OmaGram Widget" {
                           color: accent
                           onTap: {
                             mediaOpenAction = ""
-                            mediaOpenAction = run("~/.local/bin/tg-mini download ${int(chatId)} ${int(m.id)} single")
+                            mediaOpenAction = run("~/.local/bin/omagram download ${int(chatId)} ${int(m.id)} single")
                           }
                         }
                       }
@@ -1027,7 +1018,7 @@ widget "OmaGram Widget" {
                         color: accent
                         onTap: {
                           mediaAction = ""
-                          mediaAction = run("~/.local/bin/tg-mini download ${int(chatId)} ${int(m.id)}")
+                          mediaAction = run("~/.local/bin/omagram download ${int(chatId)} ${int(m.id)}")
                         }
                       }
                     }
@@ -1042,7 +1033,7 @@ widget "OmaGram Widget" {
                           align: center
                           onTap: {
                             reactionAction = ""
-                            reactionAction = run("~/.local/bin/tg-mini react ${int(chatId)} ${int(m.id)} ${sh(reactionValue)}")
+                            reactionAction = run("~/.local/bin/omagram react ${int(chatId)} ${int(m.id)} ${sh(reactionValue)}")
                           }
                           Box {
                             width: 24
@@ -1086,7 +1077,7 @@ widget "OmaGram Widget" {
                           color: foreground
                           onTap: {
                             reactionAction = ""
-                            reactionAction = run("~/.local/bin/tg-mini react ${int(chatId)} ${int(m.id)} ${sh(emoji)}")
+                            reactionAction = run("~/.local/bin/omagram react ${int(chatId)} ${int(m.id)} ${sh(emoji)}")
                             reactionTargetId = 0
                           }
                         }
@@ -1102,7 +1093,7 @@ widget "OmaGram Widget" {
                             color: foreground
                             onTap: {
                               reactionAction = ""
-                              reactionAction = run("~/.local/bin/tg-mini react ${int(chatId)} ${int(m.id)} ${sh("custom:" + str(custom.id))}")
+                              reactionAction = run("~/.local/bin/omagram react ${int(chatId)} ${int(m.id)} ${sh("custom:" + str(custom.id))}")
                               reactionTargetId = 0
                             }
                           }
@@ -1149,13 +1140,6 @@ widget "OmaGram Widget" {
             align: bottom
             gap: 6
             padding: [12, 6]
-            Button {
-              text: "📎"
-              onTap: {
-                picked = ""
-                picked = run("omalauncher pick")
-              }
-            }
             Input {
               text: draft
               lines: 4
@@ -1167,9 +1151,9 @@ widget "OmaGram Widget" {
                   draft = t
                   sent = ""
                   if replyId != 0 {
-                    sent = run("~/.local/bin/tg-mini reply ${int(chatId)} ${int(replyId)} ${sh(t)}")
+                    sent = run("~/.local/bin/omagram reply ${int(chatId)} ${int(replyId)} ${sh(t)}")
                   } else {
-                    sent = run("~/.local/bin/tg-mini send ${int(chatId)} ${sh(t)}")
+                    sent = run("~/.local/bin/omagram send ${int(chatId)} ${sh(t)}")
                   }
                 }
               }
@@ -1243,7 +1227,7 @@ widget "OmaGram Widget" {
           gap: 2
           padding: [8, 0]
           onPull: {
-            run("~/.local/bin/tg-mini sync")
+            run("~/.local/bin/omagram sync")
           }
           if folder == 0 && archiveInAll {
             Text {

@@ -2,7 +2,7 @@
 
 A small Telegram client for [Omalauncher](https://github.com/SimonSchubert/omalauncher):
 a home-screen tile with your channel feed, and a full-screen view with folders,
-chats, reading, replies, reactions, polls, files and proxy support.
+chats, reading, replies, reactions, polls and proxy support.
 
 > **Unofficial client.** OmaGram is not made, endorsed or supported by Telegram.
 > It uses the public Telegram API through [Telethon](https://github.com/LonamiWebs/Telethon)
@@ -10,13 +10,13 @@ chats, reading, replies, reactions, polls, files and proxy support.
 > and for following [Telegram's API terms](https://core.telegram.org/api/terms).
 > Do not use it for spam, mass messaging or anything else those terms forbid.
 
-<p align="center"><img src="screenshots/tile.png" width="260"> <img src="screenshots/chat.png" width="260"></p>
+<p align="center"><img src="preview.png" width="420"></p>
 
 ## Features
 
 - Channel feed tile with picture previews, and a full chat view
 - Folders, search, archive, unread counters, read marks
-- Send text and files, replies, reactions (including custom emoji), polls
+- Send text, replies, reactions (including custom emoji), polls
 - Sign in by phone code, 2FA password, or QR code
 - MTProxy and SOCKS5 proxy, with a connection test
 - Encrypted session, chat cache and proxy secret (see [SECURITY.md](SECURITY.md))
@@ -36,10 +36,10 @@ cd omagram
 sh install.sh
 ```
 
-`install.sh` creates a private virtualenv in `~/.local/share/tgmini`, installs the
+`install.sh` creates a private virtualenv in `~/.local/share/omagram`, installs the
 pinned dependencies from `requirements.txt`, puts the helper at
-`~/.local/bin/tg-mini` and the widget at
-`~/.config/omalauncher/widgets/tg-mini.owl`. Run it again to update; it never
+`~/.local/bin/omagram` and the widget at
+`~/.config/omalauncher/widgets/omagram.owl`. Run it again to update; it never
 touches your session, keys, config or cache.
 
 ## First run
@@ -55,9 +55,9 @@ There are no built-in keys: without yours, sign-in is blocked.
 
 | What | Where |
 |---|---|
-| Session, cache, config, log | `~/.config/tgmini/` |
-| Encryption keys | `~/.local/state/tgmini/` (mode 0600) |
-| Program and virtualenv | `~/.local/share/tgmini/` |
+| Session, cache, config, log | `~/.config/omagram/` |
+| Encryption keys | `~/.local/state/omagram/` (mode 0600) |
+| Program and virtualenv | `~/.local/share/omagram/` |
 | Downloaded files | `/sdcard/Download` (other Android apps can read it) |
 
 ## Good to know
@@ -71,8 +71,8 @@ There are no built-in keys: without yours, sign-in is blocked.
 ## Uninstall
 
 ```sh
-rm -rf ~/.local/share/tgmini ~/.config/tgmini ~/.local/state/tgmini \
-       ~/.local/bin/tg-mini ~/.config/omalauncher/widgets/tg-mini.owl
+rm -rf ~/.local/share/omagram ~/.config/omagram ~/.local/state/omagram \
+       ~/.local/bin/omagram ~/.config/omalauncher/widgets/omagram.owl
 ```
 
 Then close the session in Telegram: Settings → Devices.

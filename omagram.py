@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tg-mini — OmaGram Widget, a small Telegram client for the omalauncher widget.
+'''omagram — OmaGram Widget, a small Telegram client for the omalauncher widget.
 
 Every call is a short-lived process: connect with the saved session, do one
 thing, print JSON on stdout, exit. No daemon, no systemd.
@@ -33,7 +33,7 @@ Commands (all print one JSON object):
   apikeys <api_id> <api_hash>
   qr start|status|cancel|show  create, inspect, cancel or display a QR login
   demo on|off                 canned data, for checking the layout
-"""
+'''
 
 import base64
 import fcntl
@@ -50,9 +50,9 @@ import importlib
 
 
 class _Lazy:
-    """Module that is imported on first use. A start from the cache (chats,
+    '''Module that is imported on first use. A start from the cache (chats,
     folders, status) needs none of these, and importing asyncio alone costs
-    about 0.3 s of every short-lived process."""
+    about 0.3 s of every short-lived process.'''
 
     def __init__(self, name):
         self._name = name
@@ -69,8 +69,32 @@ uuid = _Lazy("uuid")
 ipaddress = _Lazy("ipaddress")
 socket = _Lazy("socket")
 
-DEFAULT_DIR = Path.home() / ".config" / "tgmini"
-DIR = Path(os.environ.get("TG_MINI_DIR") or DEFAULT_DIR)
+# The widget from the store installs Telethon into lib/ next to this file.
+_LIB = Path(__file__).resolve().parent / "lib"
+if _LIB.is_dir():
+    sys.path.insert(0, str(_LIB))
+
+DEFAULT_DIR = Path.home() / ".config" / "omagram"
+DIR = Path(os.environ.get("OMAGRAM_DIR") or os.environ.get("TG_MINI_DIR") or DEFAULT_DIR)
+STATE_DIR = Path.home() / ".local" / "state" / "omagram"
+
+
+def _migrate_old_dirs():
+    # Before 0.6 the folders were called tgmini: move them once, so the
+    # session, keys and cache carry over.
+    if DIR != DEFAULT_DIR:
+        return
+    for old, new in ((Path.home() / ".config" / "tgmini", DEFAULT_DIR),
+                     (Path.home() / ".local" / "state" / "tgmini", STATE_DIR)):
+        try:
+            if old.is_dir() and not new.exists():
+                new.parent.mkdir(parents=True, exist_ok=True)
+                os.rename(old, new)
+        except OSError:
+            pass
+
+
+_migrate_old_dirs()
 CONFIG = DIR / "config.json"
 TTL_CONFIG = DIR / "cache-ttl.json"
 TTL_LOCK = DIR / "cache-ttl.lock"
@@ -80,7 +104,7 @@ PENDING = DIR / "pending.json"
 QR_STATE = DIR / "qr-login.json"
 QR_BROWSER = DIR / "qr-browser.json"
 CACHE = DIR / "cache.json"
-CACHE_KEY = (Path.home() / ".local" / "state" / "tgmini" if DIR == DEFAULT_DIR else DIR) / "cache.key"
+CACHE_KEY = (STATE_DIR if DIR == DEFAULT_DIR else DIR) / "cache.key"
 CACHE_HEADER = b"OmaGram/Fernet/1\n"
 SESSION_KEY = CACHE_KEY.with_name("session.key")
 CONFIG_KEY = CACHE_KEY.with_name("config.key")
@@ -90,12 +114,12 @@ PREFETCH_LOCK = DIR / "message-prefetch.lock"
 PERMISSIONS = DIR / "permissions.json"
 MEDIA_DIR = DIR / "media"
 LOG_DIR = DIR / "logs"
-LOG_FILE = LOG_DIR / "tg-mini.log"
+LOG_FILE = LOG_DIR / "omagram.log"
 DEFAULT_CACHE_TTL = {
     "chats": 15, "text": 2592000, "folders": 30,
     "media": 604800, "permissions": 600,
 }
-LOGGER = logging.getLogger("tgmini")
+LOGGER = logging.getLogger("omagram")
 LOGGER.propagate = False
 _LOG_HANDLER = None
 CACHE_VERSION = 4
@@ -105,8 +129,8 @@ FEED_LOCK = DIR / "feed-sync.lock"
 ACTIVE_CHAT = DIR / "active-chat.json"
 ACTIVE_CHAT_SECONDS = 12
 ACTIVE_CHAT_POLL = 5
-FEED_REFRESH_SECONDS = 30
-DIALOG_REFRESH_SECONDS = {"chats": 30, "folders": 60}
+FEED_REFRESH_SECONDS = 60
+DIALOG_REFRESH_SECONDS = {"chats": 60, "folders": 120}
 FULL_DIALOG_REFRESH_SECONDS = 300
 
 # No API keys ship with the program: everyone uses their own from
@@ -320,7 +344,7 @@ def cached_history_entries(peer_id):
 
 
 def get_latest_message_cache(peer_id):
-    """Return the newest stored history for a peer, regardless of page size."""
+    '''Return the newest stored history for a peer, regardless of page size.'''
     entries = cached_history_entries(peer_id)
     return entries[-1]["value"] if entries else None
 
@@ -362,7 +386,7 @@ def record_message_chat_visit(peer_id):
 
 
 def schedule_message_prefetch(exclude_peer_id):
-    """Occasionally prefetch histories for a couple of recently used peers."""
+    '''Occasionally prefetch histories for a couple of recently used peers.'''
     ensure_dir()
     try:
         if PREFETCH_LOCK.exists():
@@ -383,7 +407,7 @@ def schedule_message_prefetch(exclude_peer_id):
 
 
 def schedule_dialog_refresh(*, feed=False):
-    """Refresh expired caches in a detached helper, keeping UI requests fast."""
+    '''Refresh expired caches in a detached helper, keeping UI requests fast.'''
     lock_path = FEED_LOCK if feed else SYNC_LOCK
     command = "_refresh-feed" if feed else "_refresh-dialogs"
     ensure_dir()
@@ -446,7 +470,7 @@ def active_chat_reply(peer_id, limit):
 
 
 def schedule_message_refresh(peer_id, limit, *, recent=False):
-    """Refresh an expired cached history without delaying the cached view."""
+    '''Refresh an expired cached history without delaying the cached view.'''
     ensure_dir()
     lock_path = DIR / f"message-sync-{peer_id}-{limit}.lock"
     try:
@@ -473,7 +497,7 @@ def schedule_message_refresh(peer_id, limit, *, recent=False):
 
 
 def prepare_cached_messages(result, peer_id, limit):
-    """Keep cached text, but hide expired/missing media and refresh it."""
+    '''Keep cached text, but hide expired/missing media and refresh it.'''
     if not isinstance(result, dict):
         return result
     result = json.loads(json.dumps(history_window(result, limit), ensure_ascii=False))
@@ -568,7 +592,7 @@ PROXY_ENC_PREFIX = "enc:"
 
 
 def seal_proxy(proxy):
-    """Copy of a proxy entry with its secret fields encrypted for config.json."""
+    '''Copy of a proxy entry with its secret fields encrypted for config.json.'''
     sealed = dict(proxy)
     for field in PROXY_SECRET_FIELDS:
         value = sealed.get(field)
@@ -578,7 +602,7 @@ def seal_proxy(proxy):
 
 
 def open_proxy(proxy):
-    """Copy of a proxy entry with secret fields decrypted, for connecting."""
+    '''Copy of a proxy entry with secret fields decrypted, for connecting.'''
     if not proxy:
         return proxy
     opened = dict(proxy)
@@ -593,7 +617,7 @@ def open_proxy(proxy):
 
 
 def public_proxy(proxy):
-    """What the interface may see: no secret, no password."""
+    '''What the interface may see: no secret, no password.'''
     if not proxy:
         return None
     return {k: v for k, v in proxy.items() if k not in PROXY_SECRET_FIELDS}
@@ -666,7 +690,7 @@ def patch_telethon_dialogs():
     from telethon.tl import functions
 
     iterator = dialogs._DialogsIter
-    if getattr(iterator, "_tgmini_patched", False):
+    if getattr(iterator, "_omagram_patched", False):
         return
     original = iterator._load_next_chunk
 
@@ -689,7 +713,7 @@ def patch_telethon_dialogs():
             self.client = client
 
     iterator._load_next_chunk = load_next_chunk
-    iterator._tgmini_patched = True
+    iterator._omagram_patched = True
 
 
 class _CallProxy:
@@ -1160,7 +1184,7 @@ async def load_peer_dialogs(client, inputs, known_ids):
 
 
 async def refresh_recent_dialog_cache(client, archive_in_all=True, *, limit=None, yield_to_chat=False):
-    """Refresh the dialog cache, retaining unseen rows after a bounded fetch."""
+    '''Refresh the dialog cache, retaining unseen rows after a bounded fetch.'''
     from telethon import utils, functions
     from telethon.tl import types
 
@@ -1296,7 +1320,7 @@ def folders_payload(dialogs, folders, archive_in_all=True):
 
 
 def cache_dialog_results(dialogs, folders, archive_in_all=True):
-    """Prime the full local cache from one Telegram dialog fetch."""
+    '''Prime the full local cache from one Telegram dialog fetch.'''
     from telethon import utils
 
     folder_rows = folders_payload(dialogs, folders, archive_in_all)
@@ -1325,7 +1349,7 @@ def cache_dialog_results(dialogs, folders, archive_in_all=True):
 
 
 def update_cached_chat(peer_id, fields, *, read_through=None):
-    """Upsert fresh fields for one peer in every cached folder/list."""
+    '''Upsert fresh fields for one peer in every cached folder/list.'''
     cache = read_cache()
     changed = read_through is not None
     if changed:
@@ -1378,7 +1402,7 @@ def update_cached_chat(peer_id, fields, *, read_through=None):
 
 
 def mark_cached_read(peer_id, max_id=None):
-    """Update cached badges only through the server-confirmed message ID."""
+    '''Update cached badges only through the server-confirmed message ID.'''
     update_cached_chat(peer_id, {"unread": 0}, read_through=max_id)
 
 
@@ -1491,7 +1515,7 @@ async def cmd_chats(client, folder_id=0, limit=50):
 
 
 async def cmd_overview(client, limit=3):
-    """Everything the home widget shows, from one connection: status, folders, chats."""
+    '''Everything the home widget shows, from one connection: status, folders, chats.'''
     cfg = config()
     pending = read_json(PENDING, {})
     out = status_base(cfg, pending)
@@ -1918,8 +1942,41 @@ async def cmd_react(client, peer_id, message_id, emoji):
     await client(functions.messages.SendReactionRequest(
         peer=peer, msg_id=message_id, reaction=chosen,
     ))
+    # The background refresh only fetches the newest messages, so a reaction on
+    # an older one would never reach the cache: write it there directly.
+    try:
+        updated = await client.get_messages(peer, ids=message_id)
+        if isinstance(updated, list):
+            updated = updated[0] if updated else None
+        if updated is not None:
+            update_cached_reactions(peer_id, message_id, message_json(updated).get("reactions", []))
+    except Exception as exc:
+        LOGGER.warning("reaction cache update failed error=%s", type(exc).__name__)
     invalidate_message_cache(peer_id)
     return {"ok": True, "emoji": emoji, "removed": already_chosen}
+
+
+def update_cached_reactions(peer_id, message_id, reactions):
+    cache = read_cache()
+    prefix = f"messages:{peer_id}:"
+    changed = False
+    for key, entry in cache.items():
+        if not key.startswith(prefix) or not isinstance(entry, dict) or entry.get("version") != CACHE_VERSION:
+            continue
+        for row in entry.get("value", {}).get("messages", []):
+            for item in [row, *row.get("album", [])]:
+                if item.get("id") != message_id:
+                    continue
+                known = {r.get("document_id"): r for r in item.get("reactions", []) if r.get("custom")}
+                item["reactions"] = [
+                    {**r, "alt": known.get(r.get("document_id"), {}).get("alt"),
+                     "image_path": known.get(r.get("document_id"), {}).get("image_path")}
+                    if r.get("custom") else r
+                    for r in reactions
+                ]
+                changed = True
+    if changed:
+        write_cache(cache)
 
 
 def remember_sent_message(peer_id, message):
@@ -2001,7 +2058,7 @@ async def cmd_download(client, peer_id, message_id, include_album=True):
             continue
         file = getattr(member, "file", None)
         name = Path(getattr(file, "name", None) or "media").name
-        dest = dest_dir / f"tgmini-{abs(peer_id)}-{member.id}-{name}"
+        dest = dest_dir / f"omagram-{abs(peer_id)}-{member.id}-{name}"
         result = await client.download_media(member, file=str(dest))
         if result:
             paths.append(str(dest))
